@@ -23,7 +23,13 @@ from app.normalize_string import normalize_string
 
 INTERCO_MINIMAL_PROPERTIES = ["nom", "siren"]
 INTERCO_DEFAULT_PROPERTIES = ("nom", "siren")
-EPCI_DEFAULT_PROPERTIES = ("nom", "siren", "population")
+EPCI_DEFAULT_PROPERTIES = (
+    "nom",
+    "siren",
+    "departements_code",
+    "regions_code",
+    "population",
+)
 
 INTERCO_API_TO_SQL = {
     "code": "siren",
@@ -32,13 +38,14 @@ INTERCO_API_TO_SQL = {
     "financement": "financement",
     "population": "population",
     "membres_siren": "membres_siren",
+    "codesDepartements": "departements_code",
+    "codesRegions": "regions_code",
     "contour": "geometry_geojson",
     "centre": "centre_geojson",
     "bbox": "bbox_geojson",
     "surface": "surface",
 }
 INTERCO_SQL_TO_API = {v: k for k, v in INTERCO_API_TO_SQL.items()}
-INTERCO_COMPUTED_FIELDS = frozenset({"codesDepartements", "codesRegions"})
 
 
 def parse_json_string_list(raw: Optional[str]) -> list[str]:
@@ -121,7 +128,7 @@ def resolve_interco_field_lists(
     if fields:
         requested_fields = fields
         for field in requested_fields:
-            if field not in INTERCO_API_TO_SQL and field not in INTERCO_COMPUTED_FIELDS:
+            if field not in INTERCO_API_TO_SQL:
                 raise HTTPException(
                     status_code=400,
                     detail=f"Le champ '{field}' n'est pas reconnu pour les {entity_label}s.",
@@ -134,8 +141,6 @@ def resolve_interco_field_lists(
 
     list_properties = INTERCO_MINIMAL_PROPERTIES.copy()
     for field in requested_fields:
-        if field in INTERCO_COMPUTED_FIELDS:
-            continue
         sql_col = INTERCO_API_TO_SQL[field]
         if sql_col not in list_properties:
             list_properties.append(sql_col)
@@ -165,7 +170,6 @@ def build_interco_properties(
     fields: Optional[list[str]],
     *,
     commune_codes: Optional[list[str]] = None,
-    admin_map: Optional[dict[str, tuple[Optional[str], Optional[str]]]] = None,
     default_admin_codes: bool = False,
 ) -> dict:
     properties: dict = {}
@@ -184,52 +188,26 @@ def build_interco_properties(
         value = row[i]
         if api_field == "membres_siren":
             value = parse_json_string_list(value)
+        if api_field == "contour":
+            parsed_geometry = parse_geometry(value)
+            value = parsed_geometry if "contour" in requested_fields else None
+        if api_field in ("centre", "bbox"):
+            value = parse_geometry(value)
+        if api_field in ("codesDepartements", "codesRegions"):
+            value = json.loads(value) if requested_fields is not None else None
         properties[api_field] = value
 
     if commune_codes is None and communes_code_idx is not None:
         commune_codes = parse_communes_code(row[communes_code_idx])
 
-    include_admin_codes = (default_admin_codes and not fields) or any(
-        field in requested_fields for field in ("codesDepartements", "codesRegions")
-    )
-    if include_admin_codes and commune_codes is not None:
-        if admin_map is None:
-            admin_map = {}
-        codes_deps, codes_regs = admin_codes_from_communes(commune_codes, admin_map)
-        properties["codesDepartements"] = codes_deps
-        properties["codesRegions"] = codes_regs
-
     geom_raw = None
     if "geometry_geojson" in list_properties:
         geom_raw = row[list_properties.index("geometry_geojson")]
 
-    if geom_raw and any(
-        field in requested_fields for field in ("contour", "centre", "bbox", "surface")
-    ):
+    if geom_raw:
         geometry = parse_geometry(geom_raw)
         if geometry:
             geom_shape = shape(geometry)
-            if "contour" in requested_fields:
-                properties["contour"] = geometry
-            if "centre" in requested_fields:
-                properties["centre"] = {
-                    "type": "Point",
-                    "coordinates": [geom_shape.centroid.x, geom_shape.centroid.y],
-                }
-            if "bbox" in requested_fields:
-                minx, miny, maxx, maxy = geom_shape.bounds
-                properties["bbox"] = {
-                    "type": "Polygon",
-                    "coordinates": [
-                        [
-                            [minx, miny],
-                            [maxx, miny],
-                            [maxx, maxy],
-                            [minx, maxy],
-                            [minx, miny],
-                        ],
-                    ],
-                }
             if "surface" in requested_fields:
                 properties["surface"] = compute_surface_hectares(geom_shape)
 
@@ -284,6 +262,8 @@ def list_interco_entities(
     natures: Optional[Sequence[str]] = None,
     type_filter: Optional[str] = None,
     fields: Optional[list[str]] = None,
+    code_departement: Optional[str] = None,
+    code_region: Optional[str] = None,
     format: Optional[str] = None,
     geometry: Optional[str] = None,
     limit: Optional[int] = None,
@@ -297,6 +277,13 @@ def list_interco_entities(
         nom_query = normalize_string(nom)
         if not nom_query:
             return []
+    if fields is None or len(fields) == 0:
+        fields = [INTERCO_SQL_TO_API[i] for i in default_properties]
+    if format is not None and format == "geojson":
+        if geometry is None:
+            geometry = "centre"
+        if geometry not in fields:
+            fields.append(geometry)
 
     list_properties, requested_fields, _ = resolve_interco_field_lists(
         fields,
@@ -335,6 +322,14 @@ def list_interco_entities(
         params["nom_like"] = f"%{nom.strip()}%"
         query += " AND nom LIKE :nom_like"
 
+    if code_departement:
+        query += """ AND departements_code LIKE :code_departement"""
+        params["code_departement"] = f"""%"{code_departement.strip()}"%"""
+
+    if code_region:
+        query += """ AND regions_code LIKE :code_region"""
+        params["code_region"] = f"""%"{code_region.strip()}"%"""
+
     if nom_query is not None:
         if has_nom_recherche:
             query += " LIMIT :candidate_limit"
@@ -360,18 +355,7 @@ def list_interco_entities(
     nom_label_idx = list_properties.index("nom")
     code_idx = list_properties.index("siren")
 
-    parsed_codes_per_row: list[Optional[list[str]]] = []
-    admin_map = None
-    if need_admin_codes:
-        all_commune_codes: set[str] = set()
-        communes_code_idx = query_columns.index("communes_code")
-        for row in results:
-            commune_codes = parse_communes_code(row[communes_code_idx])
-            parsed_codes_per_row.append(commune_codes)
-            all_commune_codes.update(commune_codes)
-        admin_map = load_commune_admin_codes_map(db, all_commune_codes)
-    else:
-        parsed_codes_per_row = [None] * len(results)
+    parsed_codes_per_row = [None] * len(results)
 
     scored_rows: list[tuple[float, tuple, Optional[list[str]]]] = []
     for row, commune_codes in zip(results, parsed_codes_per_row):
@@ -403,12 +387,23 @@ def list_interco_entities(
             requested_fields,
             fields,
             commune_codes=commune_codes,
-            admin_map=admin_map,
             default_admin_codes=default_admin_codes,
         )
         if nom_query is not None:
             props["_score"] = match_score
-        entities.append(props)
+        if format == "geojson":
+            geom = props.pop(geometry)
+            if isinstance(geom, str):
+                geom = json.loads(geom)
+            entities.append(
+                {
+                    "type": "Feature",
+                    "properties": props,
+                    "geometry": geom,
+                }
+            )
+        else:
+            entities.append(props)
     return entities
 
 
@@ -418,6 +413,8 @@ def list_intercommunalite_entities(
     nom: Optional[str] = None,
     type_filter: Optional[str] = None,
     fields: Optional[list[str]] = None,
+    code_departement: Optional[str] = None,
+    code_region: Optional[str] = None,
     format: Optional[str] = None,
     geometry: Optional[str] = None,
     limit: Optional[int] = None,
@@ -428,6 +425,8 @@ def list_intercommunalite_entities(
         nom=nom,
         type_filter=type_filter,
         fields=fields,
+        code_departement=code_departement,
+        code_region=code_region,
         format=format,
         geometry=geometry,
         limit=limit,
@@ -440,6 +439,7 @@ def get_interco_entity_by_code(
     fields: Optional[list[str]],
     format: Literal["json", "geojson"],
     db: Session,
+    geometry: Optional[str] = None,
     *,
     natures: Optional[Sequence[str]] = None,
     not_found_detail: str,
@@ -447,6 +447,11 @@ def get_interco_entity_by_code(
     default_properties: Sequence[str] = INTERCO_DEFAULT_PROPERTIES,
     default_admin_codes: bool = False,
 ):
+    if format is not None and format == "geojson":
+        if geometry is None:
+            geometry = "centre"
+        if geometry not in fields:
+            fields.append(INTERCO_API_TO_SQL[geometry])
     list_properties, requested_fields, _ = resolve_interco_field_lists(
         fields,
         entity_label=entity_label,
@@ -479,10 +484,6 @@ def get_interco_entity_by_code(
 
     row_by_column = {col: result[i] for i, col in enumerate(query_columns)}
     commune_codes = None
-    admin_map = None
-    if need_admin_codes:
-        commune_codes = parse_communes_code(row_by_column.get("communes_code"))
-        admin_map = load_commune_admin_codes_map(db, set(commune_codes))
     row = tuple(row_by_column[col] for col in list_properties)
     geom_raw = row_by_column.get("geometry_geojson")
 
@@ -492,7 +493,6 @@ def get_interco_entity_by_code(
         requested_fields,
         fields,
         commune_codes=commune_codes,
-        admin_map=admin_map,
         default_admin_codes=default_admin_codes,
     )
 
@@ -538,12 +538,14 @@ def get_intercommunalite_entity_by_code(
     fields: Optional[list[str]],
     format: Literal["json", "geojson"],
     db: Session,
+    geometry: Optional[str],
 ):
     return get_interco_entity_by_code(
         code,
         fields,
         format,
         db,
+        geometry,
         not_found_detail=f"Intercommunalité avec le code {code} non trouvée",
     )
 

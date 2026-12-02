@@ -6,16 +6,19 @@ COG_URL = (
 MOUVEMENTS_URL = (
     "https://www.data.gouv.fr/api/1/datasets/r/1b96750d-08df-433b-a2d1-a8ea7545ece3"
 )
-# Lien vers un donnée 2025 mais pas de 2026 identique  sur https://www.data.gouv.fr/datasets/base-nationale-sur-les-intercommunalites
+# Lien vers un donnée 2025 mais pas de 2026 identique sur https://www.data.gouv.fr/datasets/base-nationale-sur-les-intercommunalites
+# correspondance-code-commune-siren.csv
 BANATIC_SIREN_URL = (
     "https://www.data.gouv.fr/api/1/datasets/r/5d3cfdd0-00de-43fe-a5db-dffeacec6fc7"
 )
-# Lien vers un donnée 2025 mais pas de 2026 identique  sur https://www.data.gouv.fr/datasets/base-nationale-sur-les-intercommunalites
+# Lien vers un donnée 2025 mais pas de 2026 identique sur https://www.data.gouv.fr/datasets/base-nationale-sur-les-intercommunalites
+# perimetre-epci-a-fp.csv
 BANATIC_INTERCO_URL = (
     "https://www.data.gouv.fr/api/1/datasets/r/6e05c448-62cc-4470-aa0f-4f31adea0bc4"
 )
 LAPOSTE_URL = "https://data.laposte.fr/data-fair/api/v1/datasets/laposte-hexasmal/data-files/019HexaSmal.csv"
 # Lien vers un donnée 2025 mais pas de 2026 identique sur https://www.data.gouv.fr/datasets/base-nationale-sur-les-intercommunalites
+# liste-des-groupements-france-entiere-20250127.csv
 INTERCO_LIST_URL = (
     "https://www.data.gouv.fr/api/1/datasets/r/25571b3e-a5ce-4567-bfb4-650504644d7b"
 )

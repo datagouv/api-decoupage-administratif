@@ -81,6 +81,18 @@ chef_lieu_com = {
 }
 
 
+def fix_type_integer_column(engine, table_name, column_base_name):
+    queries_fix_type = [
+        f"""ALTER TABLE {table_name} ADD COLUMN {column_base_name}_fix INTEGER;""",
+        f"""UPDATE {table_name} SET {column_base_name}_fix = CAST({column_base_name} as INTEGER);""",
+        f"""ALTER TABLE {table_name} DROP COLUMN {column_base_name};""",
+        f"""ALTER TABLE {table_name} RENAME COLUMN {column_base_name}_fix TO {column_base_name};""",
+    ]
+    with engine.connect() as conn:
+        for query in queries_fix_type:
+            conn.execute(text(query))
+
+
 def generate_departements_and_regions_com(path):
     # Lecture du CSV
     rows = pd.read_csv(path, dtype=str)
@@ -536,15 +548,7 @@ def load_commune_geometries(engine):
 
     print("  Loading geometries to database...")
     gdf.to_sql(table_name, engine, if_exists="replace", index=False)
-    queries_fix_type = [
-        f"""ALTER TABLE {table_name} ADD COLUMN population_fix INTEGER;""",
-        f"""UPDATE {table_name} SET population_fix = CAST(population as INTEGER);""",
-        f"""ALTER TABLE {table_name} DROP COLUMN population;""",
-        f"""ALTER TABLE {table_name} RENAME COLUMN population_fix TO population;""",
-    ]
-    with engine.connect() as conn:
-        for query in queries_fix_type:
-            conn.execute(text(query))
+    fix_type_integer_column(engine, table_name, "population")
 
     print(f"✓ All geometries loaded into table '{table_name}'")
 
@@ -854,6 +858,7 @@ def load_interco(engine):
     # Load into database
     table_name = "interco_metadata"
     df_interco.to_sql(table_name, engine, if_exists="replace", index=False)
+    fix_type_integer_column(engine, table_name, "population_totale")
     print(f"✓ Metadata loaded into table '{table_name}'")
 
     geojson_path = _resolve_interco_geojson_path()
@@ -1849,6 +1854,8 @@ def create_interco_view(engine):
                 m.membres_siren as membres_siren,
                 m.communes_siren as communes_siren,
                 m.communes_code as communes_code,
+                m.departements_code as departements_code,
+                m.regions_code as regions_code,
                 m.nb_communes as nb_communes,
                 g.siren as siren_geo,
                 g.surface as surface,
@@ -1881,6 +1888,8 @@ def create_aom_view(engine):
                 m.nom_recherche as nom_recherche,
                 m.nb_communes as nb_communes,
                 m.communes_code as communes_code,
+                -- m.regions_code as regions_code,
+                -- m.departements_code as departements_code,
                 g.siren as siren_geo,
                 g.surface as surface,
                 g.bbox_geojson as bbox_geojson,
