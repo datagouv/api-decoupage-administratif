@@ -4,7 +4,6 @@ API pour accéder aux données des communes françaises
 """
 
 import cProfile
-import os
 from contextlib import asynccontextmanager
 from typing import Any, List, Literal, Optional, Union
 from urllib.parse import parse_qs, urlencode
@@ -74,7 +73,8 @@ from app.schemas import (
     CommuneResponseSchema,
     DepartementGeoJSONResponse,
     DepartementResponseSchema,
-    EpciGeoJSONResponse,
+    EpciGeoJSONResponseFeature,
+    EpciGeoJSONResponseFeatureCollection,
     EpciResponseSchema,
     ErrorResponse,
     IntercommunaliteGeoJSONResponse,
@@ -82,14 +82,10 @@ from app.schemas import (
     RegionGeoJSONResponse,
     RegionResponseSchema,
 )
+from app.utils import getenv_bool
 
-
-def getenv_bool(name: str, default: bool = False) -> bool:
-    return os.getenv(name, str(default)).lower() in ("yes", "y", "true", "1", "t")
-
-
-profiling = getenv_bool("profiling", False)
-sqlalchemy_monitor = getenv_bool("profiling", False)
+PROFILING = getenv_bool("PROFILING", False)
+SQLALCHEMY_MONITOR_GLOBAL = getenv_bool("SQLALCHEMY_MONITOR_GLOBAL", False)
 
 
 @asynccontextmanager
@@ -110,12 +106,12 @@ app_params: dict[str, Any] = {
     "version": "1.1.0",
 }
 
-if profiling:
+if PROFILING:
     app_params["lifespan"] = lifespan
 
 app = FastAPI(**app_params)
 
-if sqlalchemy_monitor:
+if SQLALCHEMY_MONITOR_GLOBAL:
     app.add_middleware(
         SQLAlchemyMonitor,
         engine=engine,
@@ -728,7 +724,10 @@ async def get_region_by_code(
 
 @app.get(
     "/epcis",
-    response_model=List[EpciResponseSchema],
+    response_model=Union[
+        List[EpciResponseSchema],
+        EpciGeoJSONResponseFeatureCollection,
+    ],
     response_model_exclude_unset=True,
     tags=["EPCI"],
     summary="Recherche des EPCI",
@@ -742,6 +741,7 @@ async def list_epcis(
     limit: Optional[int] = EPCI_LIST_PARAMS["limit"],
     offset: int = EPCI_LIST_PARAMS["offset"],
     format: Optional[str] = EPCI_LIST_PARAMS["format"],
+    geometry: Optional[str] = EPCI_LIST_PARAMS["geometry"],
     db: Session = Depends(get_db),
 ):
     """
@@ -751,14 +751,21 @@ async def list_epcis(
     Recherche **nom** : tri par pertinence, champ `_score` (0–1, absolu).
     """
     try:
-        return list_epci_entities(
+        content = list_epci_entities(
             db,
             nom=nom,
             code=code,
             fields=fields,
+            code_departement=codeDepartement,
+            code_region=codeRegion,
+            format=format,
+            geometry=geometry,
             limit=limit,
             offset=offset,
         )
+        if format == "geojson":
+            return {"type": "FeatureCollection", "features": content}
+        return content
     except HTTPException:
         raise
     except Exception as e:
@@ -782,8 +789,6 @@ async def list_epci_communes(
     lat: Optional[float] = COMMUNE_LIST_PARAMS["lat"],
     lon: Optional[float] = COMMUNE_LIST_PARAMS["lon"],
     codePostal: Optional[str] = COMMUNE_LIST_PARAMS["codePostal"],
-    codeDepartement: Optional[str] = COMMUNE_LIST_PARAMS["codeDepartement"],
-    codeRegion: Optional[str] = COMMUNE_LIST_PARAMS["codeRegion"],
     fields: Optional[list[CommuneField]] = Depends(get_commune_fields),
     boost: Optional[str] = COMMUNE_LIST_PARAMS["boost"],
     limit: Optional[int] = COMMUNE_LIST_PARAMS["limit"],
@@ -796,7 +801,6 @@ async def list_epci_communes(
     """
     try:
         commune_codes = get_epci_commune_codes(db, code)
-        dep_code = resolve_code_departement_filter(codeDepartement)
         return list_commune_entities(
             db,
             COMMUNES_CONFIG,
@@ -804,8 +808,6 @@ async def list_epci_communes(
             lat=lat,
             lon=lon,
             code_postal=codePostal,
-            code_departement=dep_code,
-            region=codeRegion,
             commune_codes=commune_codes,
             interco_code=code,
             fields=normalize_commune_fields(fields),
@@ -821,7 +823,11 @@ async def list_epci_communes(
 
 @app.get(
     "/epcis/{code}",
-    response_model=Union[EpciResponseSchema, EpciGeoJSONResponse],
+    response_model=Union[
+        EpciResponseSchema,
+        EpciGeoJSONResponseFeature,
+        EpciGeoJSONResponseFeatureCollection,
+    ],
     response_model_exclude_unset=True,
     responses={
         404: {"model": ErrorResponse, "description": "EPCI non trouvé"},
@@ -840,6 +846,10 @@ async def get_epci_by_code(
         "json",
         description="json : objet API ; geojson : Feature (properties + geometry)",
     ),
+    geometry: Optional[str] = Query(
+        "centre",
+        description="Géométrie à utiliser pour la sortie géographique",
+    ),
     db: Session = Depends(get_db),
 ):
     """
@@ -848,7 +858,7 @@ async def get_epci_by_code(
     Par défaut : **nom**, **code**, **codesDepartements**, **codesRegions**, **population**.
     """
     try:
-        return get_epci_entity_by_code(code, fields, format, db)
+        return get_epci_entity_by_code(code, fields, format, db, geometry)
     except HTTPException:
         raise
     except Exception as e:
@@ -864,6 +874,8 @@ async def get_epci_by_code(
 async def list_intercommunalites(
     nom: Optional[str] = INTERCOMMUNALITE_LIST_PARAMS["nom"],
     type: Optional[str] = INTERCOMMUNALITE_LIST_PARAMS["type"],
+    codeDepartement: Optional[str] = INTERCOMMUNALITE_LIST_PARAMS["codeDepartement"],
+    codeRegion: Optional[str] = INTERCOMMUNALITE_LIST_PARAMS["codeRegion"],
     fields: Optional[list[str]] = INTERCOMMUNALITE_LIST_PARAMS["fields"],
     limit: Optional[int] = INTERCOMMUNALITE_LIST_PARAMS["limit"],
     offset: int = INTERCOMMUNALITE_LIST_PARAMS["offset"],
@@ -882,6 +894,8 @@ async def list_intercommunalites(
             nom=nom,
             type_filter=type,
             fields=fields,
+            code_departement=codeDepartement,
+            code_region=codeRegion,
             limit=limit,
             offset=offset,
         )
@@ -907,8 +921,6 @@ async def list_groupement_communes(
     lat: Optional[float] = COMMUNE_LIST_PARAMS["lat"],
     lon: Optional[float] = COMMUNE_LIST_PARAMS["lon"],
     codePostal: Optional[str] = COMMUNE_LIST_PARAMS["codePostal"],
-    codeDepartement: Optional[str] = COMMUNE_LIST_PARAMS["codeDepartement"],
-    codeRegion: Optional[str] = COMMUNE_LIST_PARAMS["codeRegion"],
     fields: Optional[list[CommuneField]] = Depends(get_commune_fields),
     boost: Optional[str] = COMMUNE_LIST_PARAMS["boost"],
     limit: Optional[int] = COMMUNE_LIST_PARAMS["limit"],
@@ -922,7 +934,6 @@ async def list_groupement_communes(
     """
     try:
         commune_codes = get_groupement_commune_codes(db, code)
-        dep_code = resolve_code_departement_filter(codeDepartement)
         return list_commune_entities(
             db,
             COMMUNES_CONFIG,
@@ -930,8 +941,6 @@ async def list_groupement_communes(
             lat=lat,
             lon=lon,
             code_postal=codePostal,
-            code_departement=dep_code,
-            region=codeRegion,
             commune_codes=commune_codes,
             interco_code=code,
             fields=normalize_commune_fields(fields),
@@ -968,6 +977,10 @@ async def get_intercommunalite_by_code(
         "json",
         description="json : objet API ; geojson : Feature (properties + geometry)",
     ),
+    geometry: Optional[str] = Query(
+        "centre",
+        description="Géométrie à utiliser pour la sortie géographique",
+    ),
     db: Session = Depends(get_db),
 ):
     """
@@ -976,7 +989,7 @@ async def get_intercommunalite_by_code(
     Par défaut : **nom**, **code**.
     """
     try:
-        return get_intercommunalite_entity_by_code(code, fields, format, db)
+        return get_intercommunalite_entity_by_code(code, fields, format, geometry, db)
     except HTTPException:
         raise
     except Exception as e:

@@ -4,7 +4,7 @@ Endpoints et logique métier pour les EPCI (intercommunalités à fiscalité pro
 
 from __future__ import annotations
 
-from typing import Literal, Optional
+from typing import Literal, Optional, Union
 
 from fastapi import HTTPException
 from sqlalchemy import text
@@ -57,11 +57,13 @@ def list_epci_entities(
     nom: Optional[str] = None,
     code: Optional[str] = None,
     fields: Optional[list[str]] = None,
+    code_departement: Optional[str] = None,
+    code_region: Optional[str] = None,
     format: Optional[str] = None,
     geometry: Optional[str] = None,
     limit: Optional[int] = None,
     offset: int = 0,
-) -> list[dict]:
+) -> Union[dict, list[dict]]:
     return list_interco_entities(
         db,
         nom=nom,
@@ -69,6 +71,8 @@ def list_epci_entities(
         code=code,
         fields=fields,
         format=format,
+        code_departement=code_departement,
+        code_region=code_region,
         geometry=geometry,
         limit=limit,
         offset=offset,
@@ -83,12 +87,14 @@ def get_epci_entity_by_code(
     fields: Optional[list[str]],
     format: Literal["json", "geojson"],
     db: Session,
+    geometry: Optional[str] = None,
 ):
     return get_interco_entity_by_code(
         code,
         fields,
         format,
         db,
+        geometry,
         natures=EPCI_NATURES,
         not_found_detail=f"EPCI avec le code {code} non trouvé",
         entity_label="EPCI",

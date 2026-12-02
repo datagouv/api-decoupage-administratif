@@ -772,12 +772,19 @@ def enrich_interco_with_communes(interco_df, members_df):
         print(f"⚠️  SIREN mapping file not found: {mapping_file}")
         print("  communes_code will not be populated")
 
+    communes_file = os.path.join(DATA_DIR, "communes.csv")
+    communes_df = pd.read_csv(communes_file, encoding="utf-8", dtype=str)
+    insee_to_dep = dict(zip(communes_df["COM"], communes_df["DEP"]))
+    insee_to_reg = dict(zip(communes_df["COM"], communes_df["REG"]))
+
     interco_siren_col = "nn_siren"
 
     # Add columns for members
     interco_df["membres_siren"] = None
     interco_df["communes_siren"] = None
     interco_df["communes_code"] = None
+    interco_df["departements_code"] = None
+    interco_df["regions_code"] = None
     interco_df["nb_membres"] = 0
     interco_df["nb_communes"] = 0
 
@@ -809,7 +816,16 @@ def enrich_interco_with_communes(interco_df, members_df):
             if code_insee:
                 communes_code_list.append(code_insee)
         communes_code_list = sorted(communes_code_list)
-
+        departements_code_list = sorted(
+            list(
+                set([insee_to_dep[commune_code] for commune_code in communes_code_list])
+            )
+        )
+        regions_code_list = sorted(
+            list(
+                set([insee_to_reg[commune_code] for commune_code in communes_code_list])
+            )
+        )
         # Store as JSON strings
         interco_df.at[idx, "membres_siren"] = (
             json.dumps(membres_list) if membres_list else None
@@ -819,6 +835,12 @@ def enrich_interco_with_communes(interco_df, members_df):
         )
         interco_df.at[idx, "communes_code"] = (
             json.dumps(communes_code_list) if communes_code_list else None
+        )
+        interco_df.at[idx, "departements_code"] = (
+            json.dumps(departements_code_list) if communes_code_list else None
+        )
+        interco_df.at[idx, "regions_code"] = (
+            json.dumps(regions_code_list) if communes_code_list else None
         )
         interco_df.at[idx, "nb_membres"] = len(membres_list)
         interco_df.at[idx, "nb_communes"] = len(communes_list)

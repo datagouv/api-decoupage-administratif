@@ -246,7 +246,7 @@ class IntercommunaliteGeoJSONResponse(BaseModel):
     )
 
 
-class EpciGeoJSONResponse(BaseModel):
+class EpciGeoJSONResponseFeature(BaseModel):
     """Schema for EPCI GeoJSON response"""
 
     type: str = "Feature"
@@ -255,6 +255,13 @@ class EpciGeoJSONResponse(BaseModel):
         None,
         description="Géométrie au format GeoJSON",
     )
+
+
+class EpciGeoJSONResponseFeatureCollection(BaseModel):
+    """Schema for GeoJSON response"""
+
+    type: str = "FeatureCollection"
+    features: List[EpciGeoJSONResponseFeature]
 
 
 class AomResponseSchema(BaseModel):
