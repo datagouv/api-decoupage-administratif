@@ -33,9 +33,9 @@ REGION_API_TO_SQL = {
     "nomEnrichi": "nom_enrichi",
     "nomMajuscules": "nom_majuscules",
     "contour": "geometry_geojson",
-    "centre": "geometry_geojson",
-    "bbox": "geometry_geojson",
-    "surface": "geometry_geojson",
+    "centre": "centre_geojson",
+    "bbox": "bbox_geojson",
+    "surface": "surface",
 }
 REGION_SQL_TO_API = {v: k for k, v in REGION_API_TO_SQL.items()}
 

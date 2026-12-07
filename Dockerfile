@@ -2,8 +2,7 @@
 FROM python:3.13-slim-trixie
 
 # Libs runtime pour shapely/pyproj, et SpatiaLite (ST_Within / KNN2 sur
-# communes_geometries.geom ; voir build_data/7_load_into_spatialite.py
-# --migrate-spatialite)
+# communes_geometries.geom, créée par build_data/7_load_into_spatialite.py)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libgeos-c1t64 \
     libproj25 \

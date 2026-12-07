@@ -2,7 +2,6 @@
 Database connection and session management
 """
 
-import logging
 import os
 import sqlite3
 from typing import Any
@@ -17,11 +16,12 @@ from app.utils import getenv_bool
 DB_FILE = os.getenv("DB_FILE", "data/apigeo.db")
 DATABASE_URL = f"sqlite:///{DB_FILE}"
 
-# SpatiaLite (paquet Debian libsqlite3-mod-spatialite) : ST_Within et KNN2
-# pour /communes?lat=&lon=. Sans l'extension, l'API fonctionne sans elle.
+# SpatiaLite (paquet Debian libsqlite3-mod-spatialite), obligatoire :
+# ST_Within, KNN2 et ST_Distance pour /communes et
+# /communes_associees_deleguees ?lat=&lon=. La base doit avoir la colonne
+# communes_geometries.geom (build_data/7_load_into_spatialite.py).
 SPATIALITE_EXTENSION = os.getenv("SPATIALITE_EXTENSION", "mod_spatialite")
 
-logger = logging.getLogger(__name__)
 
 SQLALCHEMY_MONITOR_EACH = getenv_bool("SQLALCHEMY_MONITOR_EACH", False)
 
@@ -44,7 +44,10 @@ def configure_sqlite(dbapi_connection, connection_record):
         dbapi_connection.load_extension(SPATIALITE_EXTENSION)
         dbapi_connection.enable_load_extension(False)
     except (sqlite3.OperationalError, AttributeError) as e:
-        logger.warning("SpatiaLite non chargé (%s) : %s", SPATIALITE_EXTENSION, e)
+        raise RuntimeError(
+            f"SpatiaLite introuvable ({SPATIALITE_EXTENSION}) : installer "
+            "libsqlite3-mod-spatialite ou définir SPATIALITE_EXTENSION"
+        ) from e
 
     cursor = dbapi_connection.cursor()
 

@@ -304,7 +304,6 @@ async def list_communes(
             geometry=geometry,
             type=type,
             as_json_text=True,
-            use_spatialite=True,
         )
         if isinstance(content, str):
             # JSON déjà construit par SQLite : pas de validation Pydantic.
@@ -482,8 +481,6 @@ async def list_departements(
 async def list_departement_communes(
     code: str,
     nom: Optional[str] = COMMUNE_LIST_PARAMS["nom"],
-    lat: Optional[float] = COMMUNE_LIST_PARAMS["lat"],
-    lon: Optional[float] = COMMUNE_LIST_PARAMS["lon"],
     codePostal: Optional[str] = COMMUNE_LIST_PARAMS["codePostal"],
     codeRegion: Optional[str] = COMMUNE_LIST_PARAMS["codeRegion"],
     fields: Optional[list[CommuneField]] = Depends(get_commune_fields),
@@ -505,8 +502,6 @@ async def list_departement_communes(
             db,
             COMMUNES_CONFIG,
             nom=nom,
-            lat=lat,
-            lon=lon,
             code_postal=codePostal,
             code_departement=code,
             region=codeRegion,
@@ -651,8 +646,6 @@ async def list_region_departements(
 async def list_region_communes(
     code: str,
     nom: Optional[str] = COMMUNE_LIST_PARAMS["nom"],
-    lat: Optional[float] = COMMUNE_LIST_PARAMS["lat"],
-    lon: Optional[float] = COMMUNE_LIST_PARAMS["lon"],
     codePostal: Optional[str] = COMMUNE_LIST_PARAMS["codePostal"],
     codeDepartement: Optional[str] = COMMUNE_LIST_PARAMS["codeDepartement"],
     fields: Optional[list[CommuneField]] = Depends(get_commune_fields),
@@ -675,8 +668,6 @@ async def list_region_communes(
             db,
             COMMUNES_CONFIG,
             nom=nom,
-            lat=lat,
-            lon=lon,
             code_postal=codePostal,
             code_departement=dep_code,
             region=code,
@@ -791,8 +782,6 @@ async def list_epcis(
 async def list_epci_communes(
     code: str,
     nom: Optional[str] = COMMUNE_LIST_PARAMS["nom"],
-    lat: Optional[float] = COMMUNE_LIST_PARAMS["lat"],
-    lon: Optional[float] = COMMUNE_LIST_PARAMS["lon"],
     codePostal: Optional[str] = COMMUNE_LIST_PARAMS["codePostal"],
     fields: Optional[list[CommuneField]] = Depends(get_commune_fields),
     boost: Optional[str] = COMMUNE_LIST_PARAMS["boost"],
@@ -810,8 +799,6 @@ async def list_epci_communes(
             db,
             COMMUNES_CONFIG,
             nom=nom,
-            lat=lat,
-            lon=lon,
             code_postal=codePostal,
             commune_codes=commune_codes,
             interco_code=code,
@@ -923,8 +910,6 @@ async def list_intercommunalites(
 async def list_groupement_communes(
     code: str,
     nom: Optional[str] = COMMUNE_LIST_PARAMS["nom"],
-    lat: Optional[float] = COMMUNE_LIST_PARAMS["lat"],
-    lon: Optional[float] = COMMUNE_LIST_PARAMS["lon"],
     codePostal: Optional[str] = COMMUNE_LIST_PARAMS["codePostal"],
     fields: Optional[list[CommuneField]] = Depends(get_commune_fields),
     boost: Optional[str] = COMMUNE_LIST_PARAMS["boost"],
@@ -943,8 +928,6 @@ async def list_groupement_communes(
             db,
             COMMUNES_CONFIG,
             nom=nom,
-            lat=lat,
-            lon=lon,
             code_postal=codePostal,
             commune_codes=commune_codes,
             interco_code=code,
@@ -1051,8 +1034,6 @@ async def list_aom(
 async def list_aom_communes(
     code: str,
     nom: Optional[str] = COMMUNE_LIST_PARAMS["nom"],
-    lat: Optional[float] = COMMUNE_LIST_PARAMS["lat"],
-    lon: Optional[float] = COMMUNE_LIST_PARAMS["lon"],
     codePostal: Optional[str] = COMMUNE_LIST_PARAMS["codePostal"],
     codeDepartement: Optional[str] = COMMUNE_LIST_PARAMS["codeDepartement"],
     codeRegion: Optional[str] = COMMUNE_LIST_PARAMS["codeRegion"],
@@ -1072,8 +1053,6 @@ async def list_aom_communes(
             db,
             COMMUNES_CONFIG,
             nom=nom,
-            lat=lat,
-            lon=lon,
             code_postal=codePostal,
             code_departement=dep_code,
             region=codeRegion,
