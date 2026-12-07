@@ -3,3 +3,5 @@ python-slugify
 genson
 jsonschema
 deepdiff
+pytest
+requests
