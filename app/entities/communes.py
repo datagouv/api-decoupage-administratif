@@ -1074,6 +1074,10 @@ def list_commune_entities(
         query += " AND code_insee = :code_insee"
         params["code_insee"] = code
 
+    if code_epci is not None:
+        query += " AND siren_interco = :code_epci"
+        params["code_epci"] = code_epci
+
     if nom_recherche is not None:
         query += " LIMIT :candidate_limit"
         params["candidate_limit"] = NOM_SEARCH_CANDIDATE_LIMIT
