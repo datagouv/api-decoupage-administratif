@@ -194,7 +194,11 @@ def build_interco_properties(
         if api_field in ("centre", "bbox"):
             value = parse_geometry(value)
         if api_field in ("codesDepartements", "codesRegions"):
-            value = json.loads(value) if requested_fields is not None else None
+            value = (
+                json.loads(value)
+                if requested_fields is not None and value is not None
+                else []
+            )
         properties[api_field] = value
 
     if commune_codes is None and communes_code_idx is not None:
