@@ -9,7 +9,7 @@ from typing import Any, List, Literal, Optional, Union
 from urllib.parse import parse_qs, urlencode
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi_sqlalchemy_monitor import SQLAlchemyMonitor
 from fastapi_sqlalchemy_monitor.action import PrintStatistics, WarnMaxTotalInvocation
 from sqlalchemy import text
@@ -303,7 +303,11 @@ async def list_communes(
             format=format,
             geometry=geometry,
             type=type,
+            as_json_text=True,
         )
+        if isinstance(content, str):
+            # JSON déjà construit par SQLite : pas de validation Pydantic.
+            return Response(content=content, media_type="application/json")
         if format is not None and format == "geojson":
             return {"type": "FeatureCollection", "features": content}
         else:

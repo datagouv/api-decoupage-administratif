@@ -924,6 +924,93 @@ def get_commune_entity_by_code(
     )
 
 
+def _geojson_column_sql(column: str) -> str:
+    # Comme parse_geometry : JSON invalide ou vide → null.
+    return f"CASE WHEN json_valid(c.{column}) THEN json(c.{column}) END"
+
+
+def _comma_list_sql(column: str) -> str:
+    # Comme value.split(",") if value else [] : "a,b" → ["a","b"].
+    return (
+        f"CASE WHEN COALESCE(c.{column}, '') = '' THEN json('[]') "
+        f"ELSE json('[\"' || replace(c.{column}, ',', '\",\"') || '\"]') END"
+    )
+
+
+# Champ API → expression SQLite qui donne sa valeur JSON, à partir des colonnes
+# de la sous-requête « c » de list_commune_entities. L'ordre est celui de
+# CommuneResponseSchema (ordre de sortie de FastAPI avec response_model).
+COMMUNE_FIELD_JSON_SQL: dict[str, str] = {
+    "nom": "c.nom",
+    "code": "c.code_insee",
+    "associees": "json(c.associees)",
+    "deleguees": "json(c.deleguees)",
+    "codeDepartement": "c.code_departement",
+    # code_departement et code_region ne sont jamais vides dans la base :
+    # l'objet est donc toujours présent quand il est demandé.
+    "departement": (
+        "json_object('code', c.code_departement, 'nom', "
+        "(SELECT libelle FROM departements_metadata WHERE dep = c.code_departement))"
+    ),
+    "siren": "c.siren",
+    "codeEpci": "c.siren_interco",
+    "epci": (
+        "CASE WHEN COALESCE(c.siren_interco, '') <> '' "
+        "OR COALESCE(c.nom_interco, '') <> '' "
+        "THEN json_object('code', c.siren_interco, 'nom', c.nom_interco) "
+        "ELSE c.nom_interco END"
+    ),
+    "codeRegion": "c.code_region",
+    "region": (
+        "json_object('code', c.code_region, 'nom', "
+        "(SELECT libelle FROM regions_metadata WHERE reg = c.code_region))"
+    ),
+    "codesPostaux": _comma_list_sql("codes_postaux"),
+    "population": "c.population",
+    "surface": "c.surface",
+    "anciensCodes": _comma_list_sql("anciens_codes"),
+    "zone": "c.zone",
+    "contour": _geojson_column_sql("geometry_geojson"),
+    "centre": _geojson_column_sql("centre_geojson"),
+    "bbox": _geojson_column_sql("bbox_geojson"),
+    "mairie": _geojson_column_sql("mairie_geojson"),
+}
+
+
+def commune_json_select_sql(
+    requested_fields: List[Any],
+    geojson_geometry: Optional[str] = None,
+) -> str:
+    """
+    Expression SQLite qui construit, pour chaque ligne de la sous-requête « c »,
+    l'objet commune en JSON (ou la Feature GeoJSON si geojson_geometry est
+    donné). Mêmes règles que build_commune_properties pour /communes.
+    """
+    requested = {getattr(field, "value", field) for field in requested_fields}
+    field_sql = dict(COMMUNE_FIELD_JSON_SQL)
+    if "contour" in requested:
+        # Avec le contour, mairie absente → centre (comme build_commune_properties).
+        field_sql["mairie"] = (
+            "CASE WHEN json_valid(c.geometry_geojson) "
+            f"THEN COALESCE({field_sql['mairie']}, {field_sql['centre']}) "
+            f"ELSE {field_sql['mairie']} END"
+        )
+
+    pairs = [
+        f"'{field}', {sql}"
+        for field, sql in field_sql.items()
+        if (field in ("nom", "code") or field in requested)
+        and field != geojson_geometry
+    ]
+    properties_sql = f"json_object({', '.join(pairs)})"
+    if geojson_geometry is None:
+        return properties_sql
+    return (
+        f"json_object('type', 'Feature', 'properties', {properties_sql}, "
+        f"'geometry', {field_sql[geojson_geometry]})"
+    )
+
+
 def list_commune_entities(
     db: Session,
     config: CommunesEndpointConfig,
@@ -951,7 +1038,12 @@ def list_commune_entities(
     ] = None,
     commune_codes: Optional[list[str]] = None,
     interco_code: Optional[str] = None,
+    as_json_text: bool = False,
 ):
+    """
+    Liste des communes (dicts), ou, si as_json_text et sans recherche par nom
+    ni lat/lon, le JSON de la réponse déjà construit par SQLite (str).
+    """
     checkType: Type[CommuneFieldType]
     if config.label == "commune":
         checkType = CommuneField
@@ -1011,6 +1103,14 @@ def list_commune_entities(
         for col in ("nom_recherche", "population"):
             if col not in list_properties:
                 list_properties.append(col)
+    sql_json = as_json_text and nom_recherche is None
+    if (
+        sql_json
+        and "geometry_geojson" in list_properties
+        and "mairie_geojson" in list_properties
+        and "centre_geojson" not in list_properties
+    ):
+        list_properties.append("centre_geojson")  # repli mairie → centre
     list_properties_sql = ", ".join(list_properties)
 
     query = f"""
@@ -1089,6 +1189,21 @@ def list_commune_entities(
         if limit is not None:
             query += " LIMIT :limit"
             params["limit"] = limit
+
+    if sql_json:
+        # SQLite construit chaque objet JSON ; Python ne fait que les joindre.
+        row_json_sql = commune_json_select_sql(
+            requested_fields,
+            getattr(geometry, "value", geometry) if format == "geojson" else None,
+        )
+        rows = db.execute(
+            text(f"SELECT {row_json_sql} FROM ({query}) AS c ORDER BY c.code_insee"),
+            params,
+        ).fetchall()
+        items = ",".join(row[0] for row in rows)
+        if format == "geojson":
+            return '{"type":"FeatureCollection","features":[' + items + "]}"
+        return "[" + items + "]"
 
     results = db.execute(text(query), params).fetchall()
 
