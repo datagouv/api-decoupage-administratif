@@ -304,6 +304,7 @@ async def list_communes(
             geometry=geometry,
             type=type,
             as_json_text=True,
+            use_spatialite=True,
         )
         if isinstance(content, str):
             # JSON déjà construit par SQLite : pas de validation Pydantic.

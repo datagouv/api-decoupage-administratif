@@ -28,8 +28,10 @@ from app.entities.geometry import (
 from app.normalize_string import normalize_string
 
 # Database configuration
-DB_FILE = "data/apigeo.db"
+DB_FILE = os.getenv("DB_FILE", "data/apigeo.db")
 DATABASE_URL = f"sqlite:///{DB_FILE}"
+# Extension SpatiaLite (paquet Debian libsqlite3-mod-spatialite)
+SPATIALITE_EXTENSION = os.getenv("SPATIALITE_EXTENSION", "mod_spatialite")
 
 # Data files
 DATA_DIR = "data"
@@ -260,6 +262,88 @@ def create_database_connection():
 
         traceback.print_exc()
         sys.exit(1)
+
+
+def ensure_communes_spatialite() -> bool:
+    """
+    Ajoute communes_geometries.geom : géométrie SpatiaLite (MULTIPOLYGON,
+    EPSG:4326) calculée depuis geometry_geojson, avec son index spatial
+    (R*Tree). Utilisée par /communes?lat=&lon= (ST_Within puis KNN2).
+    Idempotent : ne recalcule que les géométries manquantes.
+    """
+    import sqlite3
+
+    print("\nEnsuring SpatiaLite geometry column communes_geometries.geom...")
+    # isolation_level=None : les fonctions SpatiaLite gèrent leurs transactions.
+    conn = sqlite3.connect(DB_FILE, isolation_level=None)
+    try:
+        conn.enable_load_extension(True)
+        conn.load_extension(SPATIALITE_EXTENSION)
+        conn.enable_load_extension(False)
+    except (sqlite3.OperationalError, AttributeError) as e:
+        print(f"  ⚠️  SpatiaLite indisponible ({e}) : colonne geom non créée")
+        conn.close()
+        return False
+
+    try:
+        has_metadata = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='spatial_ref_sys'"
+        ).fetchone()
+        if not has_metadata:
+            print("  Initializing spatial metadata (spatial_ref_sys, KNN2...)...")
+            conn.execute("SELECT InitSpatialMetadata(1)")
+
+        cols = {
+            row[1] for row in conn.execute("PRAGMA table_info(communes_geometries)")
+        }
+        if "geom" not in cols:
+            print("  Adding geometry column geom (MULTIPOLYGON, 4326)...")
+            added = conn.execute(
+                "SELECT AddGeometryColumn("
+                "'communes_geometries', 'geom', 4326, 'MULTIPOLYGON', 'XY')"
+            ).fetchone()[0]
+            if not added:
+                print("  ❌ AddGeometryColumn a échoué")
+                return False
+
+        pending = conn.execute(
+            "SELECT COUNT(*) FROM communes_geometries "
+            "WHERE geom IS NULL AND geometry_geojson IS NOT NULL"
+        ).fetchone()[0]
+        if pending:
+            print(f"  Converting {pending:,} GeoJSON geometries...")
+            conn.execute("BEGIN")
+            conn.execute("""
+                UPDATE communes_geometries
+                SET geom = CastToMultiPolygon(
+                    SetSRID(GeomFromGeoJSON(geometry_geojson), 4326)
+                )
+                WHERE geom IS NULL AND geometry_geojson IS NOT NULL
+            """)
+            conn.execute("COMMIT")
+
+        has_index = conn.execute(
+            "SELECT spatial_index_enabled FROM geometry_columns "
+            "WHERE f_table_name = 'communes_geometries' AND f_geometry_column = 'geom'"
+        ).fetchone()
+        if not has_index or not has_index[0]:
+            print("  Creating spatial index idx_communes_geometries_geom...")
+            conn.execute("SELECT CreateSpatialIndex('communes_geometries', 'geom')")
+
+        missing = conn.execute(
+            "SELECT COUNT(*) FROM communes_geometries "
+            "WHERE geom IS NULL AND geometry_geojson IS NOT NULL"
+        ).fetchone()[0]
+        total = conn.execute(
+            "SELECT COUNT(*) FROM communes_geometries WHERE geom IS NOT NULL"
+        ).fetchone()[0]
+    finally:
+        conn.close()
+
+    if missing:
+        print(f"  ⚠️  {missing:,} GeoJSON could not be converted")
+    print(f"  ✓ {total:,} SpatiaLite geometries with spatial index")
+    return not missing
 
 
 def drop_existing_views(engine):
@@ -1742,7 +1826,9 @@ def create_view(engine):
                 g.bbox_geojson as bbox_geojson,
                 g.centre_geojson as centre_geojson,
                 g.geometry_geojson as geometry_geojson,
-                g.geometry as geometry
+                g.geometry as geometry,
+                g.geom as geom,
+                g.rowid as geom_rowid
             FROM communes_metadata m
             LEFT JOIN communes_geometries g ON m.com = g.code_insee
               AND (
@@ -2030,6 +2116,11 @@ def main():
 
     ensure_communes_bbox(engine)
 
+    # SpatiaLite geometry (geom) used by /communes?lat=&lon=
+    # The communes view reads geom: this must run before create_view.
+    if not ensure_communes_spatialite():
+        sys.exit(1)
+
     # Create indexes
     create_indexes(engine)
 
@@ -2061,6 +2152,8 @@ def migrate_bbox_only():
     engine = create_database_connection()
     if not ensure_communes_bbox(engine):
         sys.exit(1)
+    if not ensure_communes_spatialite():  # the communes view reads geom
+        sys.exit(1)
     create_view(engine)
     with engine.connect() as conn:
         conn.execute(
@@ -2071,6 +2164,17 @@ def migrate_bbox_only():
         )
         conn.commit()
     print("\n✓ Migration bbox terminée. Redémarrez l'API si elle tourne déjà.")
+
+
+def migrate_spatialite_only():
+    """Ajoute la géométrie SpatiaLite (geom) et met à jour la vue communes."""
+    print("=" * 60)
+    print(f"MIGRATE COMMUNE SPATIALITE GEOMETRY ({DB_FILE})")
+    print("=" * 60)
+    if not ensure_communes_spatialite():
+        sys.exit(1)
+    create_view(create_database_connection())
+    print("\n✓ Migration SpatiaLite terminée. Redémarrez l'API si elle tourne déjà.")
 
 
 def migrate_admin_geometries():
@@ -2116,5 +2220,7 @@ if __name__ == "__main__":
         migrate_bbox_only()
     elif len(sys.argv) > 1 and sys.argv[1] == "--migrate-admin-geometries":
         migrate_admin_geometries()
+    elif len(sys.argv) > 1 and sys.argv[1] == "--migrate-spatialite":
+        migrate_spatialite_only()
     else:
         main()

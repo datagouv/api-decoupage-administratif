@@ -67,6 +67,153 @@ def pick_nearest_commune_row(
     return best_row
 
 
+# SpatiaLite (/communes?lat=&lon=), étape KNN2 : rayon de recherche fixe en
+# degrés (0,15° ≈ 10 à 16 km selon la latitude) et nombre de voisins. Sans
+# expand : au-delà du rayon, l'étape 3 prend le relais (sinon KNN2 double son
+# rayon jusqu'à la France et calcule des milliers de distances : 85 s pour 0,0).
+# Le coût de KNN2 croît avec max_items (distance exacte à chaque polygone) :
+# 8 voisins ≈ 15 ms, 64 ≈ 130 ms. Une COMD/COMA est incluse dans sa commune,
+# donc la COM la plus proche figure toujours parmi les premiers voisins.
+KNN2_RADIUS_DEG = 0.15
+KNN2_MAX_ITEMS = 8
+# Étape 3 : nombre de communes candidates (bbox les plus proches, lues dans
+# l'index R*Tree) dont on calcule ensuite la distance exacte.
+NEAREST_BBOX_CANDIDATES = 30
+
+_communes_spatialite_ready: Optional[bool] = None
+
+
+def communes_spatialite_ready(db: Session) -> bool:
+    """SpatiaLite chargé et vue communes avec la colonne geom (vérifié une fois)."""
+    global _communes_spatialite_ready
+    if _communes_spatialite_ready is None:
+        try:
+            db.execute(text("SELECT spatialite_version()"))
+            has_geom = db.execute(
+                text("SELECT 1 FROM pragma_table_info('communes') WHERE name = 'geom'")
+            ).fetchone()
+            _communes_spatialite_ready = has_geom is not None
+        except Exception:
+            _communes_spatialite_ready = False
+    return _communes_spatialite_ready
+
+
+def locate_commune_row_spatialite(
+    db: Session,
+    list_properties: List[str],
+    lon: float,
+    lat: float,
+    config: "CommunesEndpointConfig",
+    *,
+    nom_recherche: Optional[str] = None,
+    code_postal: Optional[str] = None,
+    code_departement: Optional[str] = None,
+    region: Optional[str] = None,
+):
+    """
+    Ligne (colonnes list_properties) de la commune au point, en SQL SpatiaLite :
+    1. commune dont la géométrie contient le point (ST_Within, index spatial) ;
+    2. sinon la plus proche à moins de KNN2_RADIUS_DEG (KNN2, distance
+       géodésique en mètres) ;
+    3. sinon (point lointain, ou filtres qui écartent tous les voisins KNN2) :
+       parmi les communes filtrées, les NEAREST_BBOX_CANDIDATES bbox les plus
+       proches (index R*Tree), puis la plus proche en distance géodésique.
+    """
+    params: dict = {"lon": lon, "lat": lat}
+    filters = config.type_filter_sql(params)
+    if nom_recherche is not None:
+        filters += " AND nom_recherche LIKE :nom_recherche"
+        params["nom_recherche"] = f"%{nom_recherche}%"
+    if code_postal:
+        filters += " AND (',' || codes_postaux || ',') LIKE :code_postal_pattern"
+        params["code_postal_pattern"] = f"%,{code_postal.strip()},%"
+    if code_departement:
+        filters += commune_code_departement_sql(
+            params, code_departement, enrich_from_parent=config.enrich_from_parent
+        )
+    if region:
+        filters += commune_code_region_sql(
+            params, region, enrich_from_parent=config.enrich_from_parent
+        )
+    columns = ", ".join(f"c.{column}" for column in list_properties)
+    point = "MakePoint(:lon, :lat, 4326)"
+
+    # 1. Contenu dans un polygone. MATERIALIZED : les candidats viennent d'abord
+    #    de l'index spatial (R*Tree), puis sont joints à la vue (sinon SQLite
+    #    parcourt toute la vue). Plusieurs polygones : le plus petit, comme
+    #    l'ancien choix par aire.
+    row = db.execute(
+        text(f"""
+            WITH s AS MATERIALIZED (
+                SELECT rowid AS fid FROM SpatialIndex
+                WHERE f_table_name = 'communes_geometries'
+                  AND f_geometry_column = 'geom'
+                  AND search_frame = {point}
+            )
+            SELECT {columns}
+            FROM s JOIN communes AS c ON c.geom_rowid = s.fid
+            WHERE ST_Within({point}, c.geom) = 1
+              {filters}
+            ORDER BY ST_Area(c.geom)
+            LIMIT 1
+        """),
+        params,
+    ).fetchone()
+    if row is not None:
+        return row
+
+    # 2. Plus proches voisins (KNN2). MATERIALIZED : KNN2 est évalué une seule
+    #    fois, puis joint à la vue. L'ordre des contraintes KNN2 compte :
+    #    f_geometry_column juste après f_table_name, sinon KNN2 ne renvoie rien.
+    params["radius"] = KNN2_RADIUS_DEG
+    params["max_items"] = KNN2_MAX_ITEMS
+    row = db.execute(
+        text(f"""
+            WITH k AS MATERIALIZED (
+                SELECT fid, distance_m FROM KNN2
+                WHERE f_table_name = 'communes_geometries'
+                  AND f_geometry_column = 'geom'
+                  AND ref_geometry = {point}
+                  AND radius = :radius
+                  AND max_items = :max_items
+                  AND expand = 0
+            )
+            SELECT {columns}
+            FROM k JOIN communes AS c ON c.geom_rowid = k.fid
+            WHERE 1 = 1 {filters}
+            ORDER BY k.distance_m, ST_Area(c.geom)
+            LIMIT 1
+        """),
+        params,
+    ).fetchone()
+    if row is not None:
+        return row
+
+    # 3. Point lointain ou filtres restrictifs. Distance approchée aux bbox
+    #    (degrés, longitude × cos(latitude)), lues dans l'index R*Tree sans
+    #    lire les géométries ; puis distance exacte pour ces seuls candidats.
+    params["candidates"] = NEAREST_BBOX_CANDIDATES
+    dx = "(max(r.xmin - :lon, 0, :lon - r.xmax) * cos(radians(:lat)))"
+    dy = "max(r.ymin - :lat, 0, :lat - r.ymax)"
+    return db.execute(
+        text(f"""
+            WITH cand AS MATERIALIZED (
+                SELECT c.geom_rowid AS fid
+                FROM communes AS c
+                JOIN idx_communes_geometries_geom AS r ON r.pkid = c.geom_rowid
+                WHERE 1 = 1 {filters}
+                ORDER BY {dx} * {dx} + {dy} * {dy}
+                LIMIT :candidates
+            )
+            SELECT {columns}
+            FROM cand JOIN communes AS c ON c.geom_rowid = cand.fid
+            ORDER BY ST_Distance(c.geom, {point}, 1), ST_Area(c.geom)
+            LIMIT 1
+        """),
+        params,
+    ).fetchone()
+
+
 def locate_commune_at_point(
     db: Session,
     lon: float,
@@ -80,8 +227,13 @@ def locate_commune_at_point(
     region: Optional[str] = None,
     format: Optional[str] = None,
     geometry: Optional[str] = None,
+    use_spatialite: bool = False,
 ) -> CommuneResponseSchema:
-    """Commune la plus proche du point (contour si possible, sinon distance au polygone)."""
+    """
+    Commune la plus proche du point (contour si possible, sinon distance au polygone).
+    use_spatialite : recherche en SQL SpatiaLite (ST_Within puis KNN2) au lieu
+    de shapely.
+    """
     if format is not None and format == "geojson":
         if geometry is None:
             geometry = "centre"  # Can be contour, mairie, bbox or centre if defined
@@ -93,81 +245,98 @@ def locate_commune_at_point(
         if getattr(checkType, geometry) not in fields:
             fields.append(checkType(dict_apigeo[geometry]))
     list_properties, requested_fields, _ = resolve_commune_field_lists(fields, config)
+    # Toujours lu (une seule ligne) : shapely en a besoin, et sa présence
+    # active le repli mairie → centre dans build_commune_properties.
     if "geometry_geojson" not in list_properties:
         list_properties.append("geometry_geojson")
 
-    list_properties_sql = ", ".join(list_properties)
-    query = f"""
-        SELECT {list_properties_sql}
-        FROM communes
-        WHERE geometry_geojson IS NOT NULL
-    """
-    params: dict = {}
-    query += config.type_filter_sql(params)
-
-    if nom_recherche is not None:
-        query += " AND nom_recherche LIKE :nom_recherche"
-        params["nom_recherche"] = f"%{nom_recherche}%"
-    if code_postal:
-        query += " AND (',' || codes_postaux || ',') LIKE :code_postal_pattern"
-        params["code_postal_pattern"] = f"%,{code_postal.strip()},%"
-    use_parent = config.enrich_from_parent
-    if code_departement:
-        query += commune_code_departement_sql(
-            params,
-            code_departement,
-            enrich_from_parent=use_parent,
+    if use_spatialite:
+        nearest = locate_commune_row_spatialite(
+            db,
+            list_properties,
+            lon,
+            lat,
+            config,
+            nom_recherche=nom_recherche,
+            code_postal=code_postal,
+            code_departement=code_departement,
+            region=region,
         )
-    if region:
-        query += commune_code_region_sql(params, region, enrich_from_parent=use_parent)
-
-    # Pré-filtre SQL rapide (bbox), puis choix du plus proche en géométrie
-    query += """
-        AND min_lon IS NOT NULL
-        AND min_lon <= :lon AND max_lon >= :lon
-        AND min_lat <= :lat AND max_lat >= :lat
-    """
-    params["lon"] = lon
-    params["lat"] = lat
-
-    rows = db.execute(text(query), params).fetchall()
-
-    if not rows:
-        # Point hors bbox (frontière, bbox manquante) : candidats par centre de bbox
-        fallback_query = f"""
+    else:
+        list_properties_sql = ", ".join(list_properties)
+        query = f"""
             SELECT {list_properties_sql}
             FROM communes
             WHERE geometry_geojson IS NOT NULL
-              AND min_lon IS NOT NULL
         """
-        fallback_query += config.type_filter_sql(params)
+        params: dict = {}
+        query += config.type_filter_sql(params)
+
         if nom_recherche is not None:
-            fallback_query += " AND nom_recherche LIKE :nom_recherche"
+            query += " AND nom_recherche LIKE :nom_recherche"
+            params["nom_recherche"] = f"%{nom_recherche}%"
         if code_postal:
-            fallback_query += (
-                " AND (',' || codes_postaux || ',') LIKE :code_postal_pattern"
-            )
+            query += " AND (',' || codes_postaux || ',') LIKE :code_postal_pattern"
+            params["code_postal_pattern"] = f"%,{code_postal.strip()},%"
+        use_parent = config.enrich_from_parent
         if code_departement:
-            fallback_query += commune_code_departement_sql(
+            query += commune_code_departement_sql(
                 params,
                 code_departement,
                 enrich_from_parent=use_parent,
             )
         if region:
-            fallback_query += commune_code_region_sql(
-                params,
-                region,
-                enrich_from_parent=use_parent,
+            query += commune_code_region_sql(
+                params, region, enrich_from_parent=use_parent
             )
-        fallback_query += """
-            ORDER BY
-              ((min_lon + max_lon) / 2.0 - :lon) * ((min_lon + max_lon) / 2.0 - :lon)
-            + ((min_lat + max_lat) / 2.0 - :lat) * ((min_lat + max_lat) / 2.0 - :lat)
-            LIMIT 30
-        """
-        rows = db.execute(text(fallback_query), params).fetchall()
 
-    nearest = pick_nearest_commune_row(rows, list_properties, lon, lat)
+        # Pré-filtre SQL rapide (bbox), puis choix du plus proche en géométrie
+        query += """
+            AND min_lon IS NOT NULL
+            AND min_lon <= :lon AND max_lon >= :lon
+            AND min_lat <= :lat AND max_lat >= :lat
+        """
+        params["lon"] = lon
+        params["lat"] = lat
+
+        rows = db.execute(text(query), params).fetchall()
+
+        if not rows:
+            # Point hors bbox (frontière, bbox manquante) : candidats par centre de bbox
+            fallback_query = f"""
+                SELECT {list_properties_sql}
+                FROM communes
+                WHERE geometry_geojson IS NOT NULL
+                  AND min_lon IS NOT NULL
+            """
+            fallback_query += config.type_filter_sql(params)
+            if nom_recherche is not None:
+                fallback_query += " AND nom_recherche LIKE :nom_recherche"
+            if code_postal:
+                fallback_query += (
+                    " AND (',' || codes_postaux || ',') LIKE :code_postal_pattern"
+                )
+            if code_departement:
+                fallback_query += commune_code_departement_sql(
+                    params,
+                    code_departement,
+                    enrich_from_parent=use_parent,
+                )
+            if region:
+                fallback_query += commune_code_region_sql(
+                    params,
+                    region,
+                    enrich_from_parent=use_parent,
+                )
+            fallback_query += """
+                ORDER BY
+                  ((min_lon + max_lon) / 2.0 - :lon) * ((min_lon + max_lon) / 2.0 - :lon)
+                + ((min_lat + max_lat) / 2.0 - :lat) * ((min_lat + max_lat) / 2.0 - :lat)
+                LIMIT 30
+            """
+            rows = db.execute(text(fallback_query), params).fetchall()
+
+        nearest = pick_nearest_commune_row(rows, list_properties, lon, lat)
     if nearest is None:
         raise HTTPException(status_code=404, detail=config.not_found_point)
 
@@ -1039,6 +1208,7 @@ def list_commune_entities(
     commune_codes: Optional[list[str]] = None,
     interco_code: Optional[str] = None,
     as_json_text: bool = False,
+    use_spatialite: bool = False,
 ):
     """
     Liste des communes (dicts), ou, si as_json_text et sans recherche par nom
@@ -1081,6 +1251,7 @@ def list_commune_entities(
             region=region,
             format=format,
             geometry=geometry,
+            use_spatialite=use_spatialite and communes_spatialite_ready(db),
         )
         if format == "geojson":
             return commune_at_point

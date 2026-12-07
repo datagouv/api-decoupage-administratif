@@ -1,9 +1,13 @@
-FROM python:3.11-slim-bookworm
+# trixie : SpatiaLite 5.1 (KNN2, utilisé par /communes?lat=&lon=)
+FROM python:3.13-slim-trixie
 
-# Libs runtime pour shapely/pyproj (pas de SpatiaLite : l'API lit du GeoJSON/WKT pré-calculé)
+# Libs runtime pour shapely/pyproj, et SpatiaLite (ST_Within / KNN2 sur
+# communes_geometries.geom ; voir build_data/7_load_into_spatialite.py
+# --migrate-spatialite)
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    libgeos-c1v5 \
+    libgeos-c1t64 \
     libproj25 \
+    libsqlite3-mod-spatialite \
     curl \
     && rm -rf /var/lib/apt/lists/*
 

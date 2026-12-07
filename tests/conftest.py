@@ -8,6 +8,13 @@ Point them at the instance with the API_BASE_URL environment variable:
 Every URL tested comes from urls_to_test.txt: the tests keep the path
 and query string exactly as written there (typos included) and only
 replace the https://geo.api.gouv.fr host with API_BASE_URL.
+
+Tests marked `spatialite` check answers that only the SpatiaLite lookup
+of /communes?lat=&lon= gives (geodesic nearest commune). They run only
+when the server uses SpatiaLite (database with communes_geometries.geom,
+see build_data/7_load_into_spatialite.py --migrate-spatialite):
+
+    API_SPATIALITE=1 pytest tests/
 """
 
 import os
@@ -17,6 +24,24 @@ import requests
 
 API_BASE_URL = os.environ.get("API_BASE_URL", "http://localhost:8000").rstrip("/")
 TIMEOUT = float(os.environ.get("API_TIMEOUT", "120"))
+API_SPATIALITE = os.environ.get("API_SPATIALITE", "").lower() in ("1", "true", "yes")
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers",
+        "spatialite: needs a server using the SpatiaLite lat/lon lookup "
+        "(run with API_SPATIALITE=1)",
+    )
+
+
+def pytest_collection_modifyitems(config, items):
+    if API_SPATIALITE:
+        return
+    skip = pytest.mark.skip(reason="set API_SPATIALITE=1 if the server uses SpatiaLite")
+    for item in items:
+        if "spatialite" in item.keywords:
+            item.add_marker(skip)
 
 
 @pytest.fixture(scope="session")
