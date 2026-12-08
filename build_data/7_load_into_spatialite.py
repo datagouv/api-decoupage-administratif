@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """
 Script to load commune data into SQLite database.
-Géométries stockées en WKT + GeoJSON pré-calculé (pas d'extension spatiale requise).
+Base SpatiaLite (extension mod_spatialite requise, paquet Debian
+libsqlite3-mod-spatialite). Géométries stockées en WKT + GeoJSON pré-calculé ;
+les communes ont aussi une géométrie SpatiaLite (communes_geometries.geom,
+avec index spatial) pour /communes?lat=&lon=.
 """
 
 import gzip
@@ -13,7 +16,7 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 from shapely import wkt as shapely_wkt
-from shapely.geometry import mapping, shape
+from shapely.geometry import mapping
 from sqlalchemy import create_engine, text
 
 sys.path.append(".")
@@ -23,13 +26,14 @@ from app.entities.geometry import (
     bbox_geojson_from_shape,
     centre_geojson_from_shape,
     compute_surface_hectares,
-    parse_geometry,
 )
 from app.normalize_string import normalize_string
 
 # Database configuration
-DB_FILE = "data/apigeo.db"
+DB_FILE = os.getenv("DB_FILE", "data/apigeo.db")
 DATABASE_URL = f"sqlite:///{DB_FILE}"
+# Extension SpatiaLite (paquet Debian libsqlite3-mod-spatialite)
+SPATIALITE_EXTENSION = os.getenv("SPATIALITE_EXTENSION", "mod_spatialite")
 
 # Data files
 DATA_DIR = "data"
@@ -232,10 +236,26 @@ def init_sqlite_db():
     try:
         import sqlite3
 
-        sqlite3.connect(DB_FILE).close()
-        print("✓ SQLite database created")
+        # Base SpatiaLite dès sa création : load_commune_geometries écrit
+        # communes_geometries.geom avec GDAL, qui n'écrit une géométrie
+        # SpatiaLite que dans une base déjà initialisée (sinon un blob illisible
+        # par SpatiaLite). InitSpatialMetadata crée aussi la table KNN2.
+        # isolation_level=None : InitSpatialMetadata gère sa transaction.
+        conn = sqlite3.connect(DB_FILE, isolation_level=None)
+        try:
+            conn.enable_load_extension(True)
+            conn.load_extension(SPATIALITE_EXTENSION)
+            conn.enable_load_extension(False)
+            conn.execute("SELECT InitSpatialMetadata(1)")
+        finally:
+            conn.close()
+        print("✓ SpatiaLite database created")
     except Exception as e:
         print(f"❌ Error creating database: {e}")
+        print(
+            f"  SpatiaLite ({SPATIALITE_EXTENSION}) est requis : installer "
+            "libsqlite3-mod-spatialite ou définir SPATIALITE_EXTENSION"
+        )
         sys.exit(1)
 
 
@@ -438,6 +458,72 @@ def load_commune_data(engine):
     return df
 
 
+# Colonnes dérivées de la géométrie, communes à toutes les tables *_geometries.
+# Elles sont toutes calculées au chargement par geometry_columns() et lues
+# telles quelles par l'API (contour, bbox, centre, surface).
+GEOMETRY_COLUMNS = (
+    "geometry",
+    "geometry_geojson",
+    "bbox_geojson",
+    "centre_geojson",
+    "surface",
+)
+GEOMETRY_COLUMNS_DDL = """
+    geometry TEXT,
+    geometry_geojson TEXT,
+    bbox_geojson TEXT,
+    centre_geojson TEXT,
+    surface REAL
+"""
+
+
+def geometry_columns(geom) -> dict:
+    """
+    Valeurs des GEOMETRY_COLUMNS pour une géométrie shapely (EPSG:4326) :
+    WKT, GeoJSON du contour, de la bbox et du centre, surface géodésique en
+    hectares. Toutes à None pour une géométrie absente ou vide.
+    """
+    if geom is None or geom.is_empty:
+        return dict.fromkeys(GEOMETRY_COLUMNS)
+    return {
+        "geometry": geom.wkt,
+        "geometry_geojson": json.dumps(mapping(geom)),
+        "bbox_geojson": json.dumps(bbox_geojson_from_shape(geom)),
+        "centre_geojson": json.dumps(centre_geojson_from_shape(geom)),
+        "surface": compute_surface_hectares(geom),
+    }
+
+
+def create_geometry_table(
+    conn, table_name: str, key_columns_ddl: str, *, replace: bool = True
+) -> None:
+    """
+    Crée une table de géométries : clé et métadonnées, puis GEOMETRY_COLUMNS.
+    replace=False la garde si elle existe (table vide pour que les vues restent
+    valides sans GeoJSON).
+    """
+    if replace:
+        conn.execute(text(f"DROP TABLE IF EXISTS {table_name}"))
+    conn.execute(
+        text(
+            f"CREATE TABLE IF NOT EXISTS {table_name} "
+            f"({key_columns_ddl}, {GEOMETRY_COLUMNS_DDL})"
+        )
+    )
+    conn.commit()
+
+
+def insert_geometry_row(conn, table_name: str, keys: dict, geom) -> None:
+    """Insère une ligne : les valeurs de keys et les GEOMETRY_COLUMNS de geom."""
+    values = {**keys, **geometry_columns(geom)}
+    columns = ", ".join(values)
+    placeholders = ", ".join(f":{column}" for column in values)
+    conn.execute(
+        text(f"INSERT INTO {table_name} ({columns}) VALUES ({placeholders})"),
+        values,
+    )
+
+
 def load_commune_geometries(engine):
     """Load commune geometries from GeoJSON (including communes, arrondissements, and communes déléguées/associées)"""
     print("\nLoading commune geometries from multiple GeoJSON files...")
@@ -513,6 +599,10 @@ def load_commune_geometries(engine):
         print(f"  Converting CRS from {gdf.crs} to EPSG:4326...")
         gdf = gdf.to_crs(epsg=4326)
 
+    # Colonne géométrie écrite en SpatiaLite : geom. La colonne texte
+    # geometry (WKT) est remplie plus bas.
+    gdf = gdf.rename_geometry("geom")
+
     table_name = "communes_geometries"
     print(f"\n  Loading {len(gdf)} geometries into database...")
 
@@ -523,32 +613,35 @@ def load_commune_geometries(engine):
     gdf["max_lon"] = bounds["maxx"]
     gdf["max_lat"] = bounds["maxy"]
 
-    print("  Converting geometries to WKT and GeoJSON...")
-    gdf["geometry_geojson"] = gdf["geometry"].apply(
-        lambda geom: (
-            json.dumps(mapping(geom))
-            if geom is not None and not geom.is_empty
-            else None
-        )
+    print("  Computing WKT, GeoJSON (contour, bbox, centre) and surface...")
+    derived = pd.DataFrame(
+        [geometry_columns(geom) for geom in gdf["geom"]],
+        columns=list(GEOMETRY_COLUMNS),
+        index=gdf.index,
     )
-    gdf["geometry"] = gdf["geometry"].apply(lambda geom: geom.wkt if geom else None)
-    gdf["bbox_geojson"] = gdf["geometry_geojson"].apply(
-        lambda geom: json.dumps(
-            bbox_geojson_from_shape(shape(parse_geometry(geom))), ensure_ascii=False
-        )
-    )
-    gdf["centre_geojson"] = gdf["geometry_geojson"].apply(
-        lambda geom: json.dumps(
-            centre_geojson_from_shape(shape(parse_geometry(geom))), ensure_ascii=False
-        )
-    )
-    gdf["surface"] = gdf["geometry_geojson"].apply(
-        lambda geom: compute_surface_hectares(shape(parse_geometry(geom)))
-    )
+    for column in GEOMETRY_COLUMNS:
+        gdf[column] = derived[column]
 
-    print("  Loading geometries to database...")
-    gdf.to_sql(table_name, engine, if_exists="replace", index=False)
-    fix_type_integer_column(engine, table_name, "population")
+    # GDAL (pyogrio) écrit geom en géométrie SpatiaLite (MULTIPOLYGON,
+    # EPSG:4326), l'enregistre dans geometry_columns et crée son index spatial
+    # (R*Tree idx_communes_geometries_geom) : ST_Within, SpatialIndex et KNN2
+    # de /communes?lat=&lon=. La base doit être SpatiaLite (init_sqlite_db).
+    # GDAL ajoute la clé ogc_fid (= rowid, lu par la vue communes).
+    # population : entier nullable, pour que GDAL crée une colonne INTEGER
+    # (fix_type_integer_column ne s'applique plus : ses requêtes ne sont pas
+    # validées avec SQLAlchemy 2, voir interco_metadata.population_totale).
+    gdf["population"] = pd.to_numeric(gdf["population"], errors="coerce").astype(
+        "Int64"
+    )
+    print("  Loading geometries to database (SpatiaLite geom + spatial index)...")
+    gdf.to_file(
+        engine.url.database,
+        driver="SQLite",
+        engine="pyogrio",
+        layer=table_name,
+        promote_to_multi=True,
+        layer_options={"GEOMETRY_NAME": "geom", "SPATIAL_INDEX": "YES"},
+    )
 
     print(f"✓ All geometries loaded into table '{table_name}'")
 
@@ -563,24 +656,9 @@ def ensure_admin_geometry_tables(engine) -> None:
     )
     with engine.connect() as conn:
         for table, code_col in specs:
-            exists = conn.execute(
-                text("SELECT 1 FROM sqlite_master WHERE type='table' AND name=:t"),
-                {"t": table},
-            ).fetchone()
-            if exists:
-                continue
-            print(f"  Creating empty table {table}...")
-            conn.execute(
-                text(f"""
-                    CREATE TABLE {table} (
-                        {code_col} TEXT PRIMARY KEY,
-                        nom TEXT,
-                        geometry TEXT,
-                        geometry_geojson TEXT
-                    )
-                """)
+            create_geometry_table(
+                conn, table, f"{code_col} TEXT PRIMARY KEY, nom TEXT", replace=False
             )
-        conn.commit()
 
 
 def load_geometry_table_from_geojson(
@@ -591,7 +669,7 @@ def load_geometry_table_from_geojson(
     code_column: str,
     label: str,
 ) -> bool:
-    """Charge WKT + GeoJSON pré-calculé dans une table admin (départements/régions)."""
+    """Charge une table de géométries admin (départements/régions) et ses GEOMETRY_COLUMNS."""
     ensure_admin_geometry_tables(engine)
 
     if not os.path.exists(geojson_path):
@@ -611,46 +689,19 @@ def load_geometry_table_from_geojson(
         gdf = gdf.to_crs(epsg=4326)
 
     with engine.connect() as conn:
-        conn.execute(text(f"DROP TABLE IF EXISTS {table_name}"))
-        conn.commit()
-        conn.execute(
-            text(f"""
-                CREATE TABLE {table_name} (
-                    {code_column} TEXT PRIMARY KEY,
-                    nom TEXT,
-                    geometry TEXT,
-                    geometry_geojson TEXT,
-                    bbox_geojson TEXT,
-                    centre_geojson TEXT,
-                    surface REAL
-                )
-            """)
+        create_geometry_table(
+            conn, table_name, f"{code_column} TEXT PRIMARY KEY, nom TEXT"
         )
-        conn.commit()
 
-        print(f"  Converting {label} geometries to WKT and GeoJSON...")
+        print(f"  Computing {label} WKT, GeoJSON and surface...")
         for _, row in gdf.iterrows():
             code = row.get(code_column)
             nom = row.get("nom") or row.get("libelle")
             geom = row["geometry"]
             if geom and code:
                 try:
-                    conn.execute(
-                        text(f"""
-                            INSERT INTO {table_name} ({code_column}, nom, geometry, geometry_geojson, bbox_geojson, centre_geojson, surface)
-                            VALUES (:code, :nom, :geometry, :geojson, :bbox_geojson, :centre_geojson, :surface)
-                        """),
-                        {
-                            "code": code,
-                            "nom": nom,
-                            "geometry": geom.wkt,
-                            "geojson": json.dumps(mapping(geom)),
-                            "bbox_geojson": json.dumps(bbox_geojson_from_shape(geom)),
-                            "centre_geojson": json.dumps(
-                                centre_geojson_from_shape(geom)
-                            ),
-                            "surface": compute_surface_hectares(geom),
-                        },
+                    insert_geometry_row(
+                        conn, table_name, {code_column: code, "nom": nom}, geom
                     )
                 except Exception as e:
                     print(f"    ⚠️  Error loading {code}: {e}")
@@ -751,23 +802,7 @@ def load_regions(engine):
     return df_reg
 
 
-def _ensure_interco_geometries_table(conn):
-    """Create an empty interco_geometries table if it does not exist."""
-    conn.execute(
-        text("""
-        CREATE TABLE IF NOT EXISTS interco_geometries (
-            siren TEXT PRIMARY KEY,
-            nom TEXT,
-            nb_communes INTEGER,
-            geometry TEXT,
-            geometry_geojson TEXT,
-            bbox_geojson TEXT,
-            centre_geojson TEXT,
-            surface REAL
-        )
-    """)
-    )
-    conn.commit()
+SIREN_GEOMETRY_KEY_DDL = "siren TEXT PRIMARY KEY, nom TEXT, nb_communes INTEGER"
 
 
 def _resolve_interco_geojson_path():
@@ -777,59 +812,67 @@ def _resolve_interco_geojson_path():
     return None
 
 
-def _load_interco_geometries_from_geojson(engine, geojson_path):
-    """Load intercommunalité geometries from a GeoJSON file into interco_geometries."""
-    print(f"\n  Loading intercommunalités geometries from {geojson_path}...")
+def load_siren_geometries(
+    engine,
+    *,
+    geojson_path: str,
+    table_name: str,
+    label: str,
+    siren_columns: tuple[str, ...] = ("siren",),
+    nom_columns: tuple[str, ...] = ("nom",),
+) -> None:
+    """
+    Charge une table de géométries clé siren (intercommunalités, AOM) et ses
+    GEOMETRY_COLUMNS depuis un GeoJSON. siren_columns / nom_columns : propriétés
+    lues, la première renseignée l'emporte.
+    """
+    print(f"\n  Loading {label} geometries from {geojson_path}...")
     if geojson_path.endswith(".gz"):
         geojson_path = f"/vsigzip/{geojson_path}"
-    gdf_interco = gpd.read_file(geojson_path)
-    print(f"✓ Loaded {len(gdf_interco)} intercommunalités with geometries")
+    gdf = gpd.read_file(geojson_path)
+    print(f"✓ Loaded {len(gdf)} {label} with geometries")
 
-    gdf_interco.columns = [
-        col.lower() if col != "geometry" else col for col in gdf_interco.columns
-    ]
-    if gdf_interco.crs and gdf_interco.crs.to_epsg() != 4326:
-        print(f"  Converting CRS from {gdf_interco.crs} to EPSG:4326...")
-        gdf_interco = gdf_interco.to_crs(epsg=4326)
+    gdf.columns = [col.lower() if col != "geometry" else col for col in gdf.columns]
+    if gdf.crs and gdf.crs.to_epsg() != 4326:
+        print(f"  Converting CRS from {gdf.crs} to EPSG:4326...")
+        gdf = gdf.to_crs(epsg=4326)
+
+    def first_value(row, columns):
+        for column in columns:
+            value = row.get(column)
+            if pd.notna(value) and value:
+                return value
+        return None
 
     with engine.connect() as conn:
-        conn.execute(text("DROP TABLE IF EXISTS interco_geometries"))
-        conn.commit()
-        _ensure_interco_geometries_table(conn)
+        create_geometry_table(conn, table_name, SIREN_GEOMETRY_KEY_DDL)
 
-        print("  Converting geometries to WKT and GeoJSON...")
+        print(f"  Computing {label} WKT, GeoJSON and surface...")
         loaded = 0
-        for _, row in gdf_interco.iterrows():
-            siren = row.get("nn_siren") or row.get("siren")
-            nom = row.get("nom_du_groupement") or row.get("nom")
-            nb_communes = row.get("nb_communes")
+        for _, row in gdf.iterrows():
+            siren = first_value(row, siren_columns)
             geom = row["geometry"]
             if geom is None or not siren:
                 continue
+            nb_communes = row.get("nb_communes")
+            keys = {
+                "siren": siren,
+                "nom": first_value(row, nom_columns),
+                "nb_communes": int(nb_communes) if pd.notna(nb_communes) else None,
+            }
             try:
-                conn.execute(
-                    text("""
-                        INSERT INTO interco_geometries (siren, nom, nb_communes, geometry, geometry_geojson, bbox_geojson, centre_geojson)
-                        VALUES (:siren, :nom, :nb_communes, :geometry, :geojson, :bbox_geojson, :centre_geojson)
-                    """),
-                    {
-                        "siren": siren,
-                        "nom": nom,
-                        "nb_communes": int(nb_communes)
-                        if pd.notna(nb_communes)
-                        else None,
-                        "geometry": geom.wkt,
-                        "geojson": json.dumps(mapping(geom)),
-                        "bbox_geojson": json.dumps(bbox_geojson_from_shape(geom)),
-                        "centre_geojson": json.dumps(centre_geojson_from_shape(geom)),
-                    },
-                )
+                insert_geometry_row(conn, table_name, keys, geom)
                 loaded += 1
             except Exception as e:
-                print(f"    ⚠️  Error loading {siren}: {e}")
+                print(f"    ⚠️  Error loading {label} {siren}: {e}")
         conn.commit()
-        print(f"✓ Loaded {loaded} intercommunalité geometries from GeoJSON")
-        print("  ✓ GeoJSON pre-computed during loading")
+        print(f"✓ Loaded {loaded} {label} geometries from GeoJSON")
+
+
+def ensure_siren_geometries_table(engine, table_name: str) -> None:
+    """Crée la table de géométries clé siren si absente (les vues restent valides)."""
+    with engine.connect() as conn:
+        create_geometry_table(conn, table_name, SIREN_GEOMETRY_KEY_DDL, replace=False)
 
 
 def load_interco(engine):
@@ -867,33 +910,20 @@ def load_interco(engine):
         print(
             "  Please run scripts 3, 4 and 5 first to generate and simplify GeoJSON files"
         )
-        with engine.connect() as conn:
-            _ensure_interco_geometries_table(conn)
-        print("✓ Empty interco_geometries table created (metadata-only mode)")
+        ensure_siren_geometries_table(engine, "interco_geometries")
+        print("✓ Empty interco_geometries table kept (metadata-only mode)")
         return df_interco
 
-    _load_interco_geometries_from_geojson(engine, geojson_path)
+    load_siren_geometries(
+        engine,
+        geojson_path=geojson_path,
+        table_name="interco_geometries",
+        label="intercommunalités",
+        siren_columns=("nn_siren", "siren"),
+        nom_columns=("nom_du_groupement", "nom"),
+    )
     print("✓ Intercommunalités data loaded successfully")
     return df_interco
-
-
-def _ensure_aom_geometries_table(conn):
-    """Create an empty aom_geometries table if it does not exist."""
-    conn.execute(
-        text("""
-        CREATE TABLE IF NOT EXISTS aom_geometries (
-            siren TEXT PRIMARY KEY,
-            nom TEXT,
-            nb_communes INTEGER,
-            geometry TEXT,
-            geometry_geojson TEXT,
-            bbox_geojson TEXT,
-            centre_geojson TEXT,
-            surface REAL
-        )
-    """)
-    )
-    conn.commit()
 
 
 def _resolve_aom_geojson_path():
@@ -904,60 +934,6 @@ def _resolve_aom_geojson_path():
         print(f"  ⚠️  {AOM_GEOJSON} not found, using {AOM_GEOJSON_FALLBACK}")
         return AOM_GEOJSON_FALLBACK
     return None
-
-
-def _load_aom_geometries_from_geojson(engine, geojson_path):
-    """Load AOM geometries from a GeoJSON file into aom_geometries."""
-    print(f"\n  Loading AOM geometries from {geojson_path}...")
-    if geojson_path.endswith(".gz"):
-        geojson_path = f"/vsigzip/{geojson_path}"
-    gdf_aom = gpd.read_file(geojson_path)
-    print(f"✓ Loaded {len(gdf_aom)} AOM with geometries")
-
-    gdf_aom.columns = [
-        col.lower() if col != "geometry" else col for col in gdf_aom.columns
-    ]
-    if gdf_aom.crs and gdf_aom.crs.to_epsg() != 4326:
-        print(f"  Converting CRS from {gdf_aom.crs} to EPSG:4326...")
-        gdf_aom = gdf_aom.to_crs(epsg=4326)
-
-    with engine.connect() as conn:
-        conn.execute(text("DROP TABLE IF EXISTS aom_geometries"))
-        conn.commit()
-        _ensure_aom_geometries_table(conn)
-
-        print("  Converting geometries to WKT and GeoJSON...")
-        loaded = 0
-        for _, row in gdf_aom.iterrows():
-            siren = row.get("siren")
-            nom = row.get("nom")
-            nb_communes = row.get("nb_communes")
-            geom = row["geometry"]
-            if geom is None or not siren:
-                continue
-            try:
-                conn.execute(
-                    text("""
-                        INSERT INTO aom_geometries (siren, nom, nb_communes, geometry, geometry_geojson, bbox_geojson, centre_geojson)
-                        VALUES (:siren, :nom, :nb_communes, :geometry, :geojson, :bbox_geojson, :centre_geojson)
-                    """),
-                    {
-                        "siren": siren,
-                        "nom": nom,
-                        "nb_communes": int(nb_communes)
-                        if pd.notna(nb_communes)
-                        else None,
-                        "geometry": geom.wkt,
-                        "geojson": json.dumps(mapping(geom)),
-                        "bbox_geojson": json.dumps(bbox_geojson_from_shape(geom)),
-                        "centre_geojson": json.dumps(centre_geojson_from_shape(geom)),
-                    },
-                )
-                loaded += 1
-            except Exception as e:
-                print(f"    ⚠️  Error loading AOM {siren}: {e}")
-        conn.commit()
-        print(f"✓ Loaded {loaded} AOM geometries from GeoJSON")
 
 
 def load_aom(engine):
@@ -1035,12 +1011,13 @@ def load_aom(engine):
     if geojson_path is None:
         print(f"⚠️  File not found: {AOM_GEOJSON}")
         print("  Please run scripts 3 and 4 first to generate and simplify aom.geojson")
-        with engine.connect() as conn:
-            _ensure_aom_geometries_table(conn)
-        print("✓ Empty aom_geometries table created (metadata-only mode)")
+        ensure_siren_geometries_table(engine, "aom_geometries")
+        print("✓ Empty aom_geometries table kept (metadata-only mode)")
         return df_aom
 
-    _load_aom_geometries_from_geojson(engine, geojson_path)
+    load_siren_geometries(
+        engine, geojson_path=geojson_path, table_name="aom_geometries", label="AOM"
+    )
     print("✓ AOM data loaded successfully")
     return df_aom
 
@@ -1646,6 +1623,17 @@ def create_indexes(engine):
         """)
         )
 
+        # Clé de jointure de la vue interco (m.nn_siren = g.siren) et des
+        # recherches par code (WHERE siren = :code, ranked_json_rows) : sans
+        # cet index, SQLite parcourt toute la table à chaque recherche.
+        print("  Creating index on interco_metadata.nn_siren...")
+        conn.execute(
+            text("""
+            CREATE INDEX IF NOT EXISTS idx_interco_metadata_nn_siren
+            ON interco_metadata(nn_siren)
+        """)
+        )
+
         print("  Creating index on aom_metadata.siren...")
         conn.execute(
             text("""
@@ -1742,7 +1730,9 @@ def create_view(engine):
                 g.bbox_geojson as bbox_geojson,
                 g.centre_geojson as centre_geojson,
                 g.geometry_geojson as geometry_geojson,
-                g.geometry as geometry
+                g.geometry as geometry,
+                g.geom as geom,
+                g.rowid as geom_rowid
             FROM communes_metadata m
             LEFT JOIN communes_geometries g ON m.com = g.code_insee
               AND (
@@ -1835,6 +1825,7 @@ def create_interco_view(engine):
     """Create a view joining intercommunalité metadata and geometries"""
     print("\nCreating intercommunalités view...")
 
+    ensure_siren_geometries_table(engine, "interco_geometries")
     with engine.connect() as conn:
         conn.execute(text("DROP VIEW IF EXISTS interco"))
 
@@ -1877,8 +1868,8 @@ def create_aom_view(engine):
     """Create a view joining AOM metadata and geometries."""
     print("\nCreating AOM view...")
 
+    ensure_siren_geometries_table(engine, "aom_geometries")
     with engine.connect() as conn:
-        _ensure_aom_geometries_table(conn)
         conn.execute(text("DROP VIEW IF EXISTS aom"))
         view_sql = """
             CREATE VIEW aom AS
@@ -2054,7 +2045,15 @@ def main():
 
 
 def migrate_bbox_only():
-    """Met à jour une base existante (bbox + vue communes) sans recharger toutes les données."""
+    """
+    Met à jour une base existante (bbox + vue communes) sans recharger toutes
+    les données.
+
+    La base doit déjà avoir la géométrie SpatiaLite communes_geometries.geom,
+    lue par la vue communes : elle n'est créée que par load_commune_geometries
+    (construction complète). Une base plus ancienne, sans geom, doit être
+    reconstruite (python build_data/7_load_into_spatialite.py).
+    """
     print("=" * 60)
     print("MIGRATE COMMUNE BBOX (existing database)")
     print("=" * 60)

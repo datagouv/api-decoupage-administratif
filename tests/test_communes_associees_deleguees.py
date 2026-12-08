@@ -59,3 +59,36 @@ def test_get_by_code_not_found_for_chef_lieu(api_get):
     response = api_get("/communes_associees_deleguees/80582")
     assert response.status_code == 404
     assert "80582" in response.json()["detail"]
+
+
+def test_associee_by_code_contour_only(get_json):
+    """fields=contour used to fail with a 500 (missing centre_geojson)."""
+    body = get_json("/communes_associees_deleguees/01015?fields=contour")
+    assert set(body) == {"nom", "code", "contour"}
+    assert body["contour"]["type"] in ("Polygon", "MultiPolygon")
+
+
+def test_associees_list_pages(get_json):
+    """limit/offset used to fail with a 500; a page is a slice of the list."""
+    url = "/communes_associees_deleguees?codeDepartement=14&fields=nom,code"
+    full = get_json(url)
+    assert len(full) > 20
+    assert get_json(f"{url}&limit=5&offset=10") == full[10:15]
+    assert get_json(f"{url}&offset=3") == full[3:]
+
+
+def test_associees_default_fields_and_labels(get_json):
+    body = get_json("/communes_associees_deleguees?codeDepartement=14")
+    assert body
+    for item in body:
+        assert set(item) == {
+            "nom",
+            "code",
+            "chefLieu",
+            "type",
+            "codeDepartement",
+            "codeEpci",
+            "codeRegion",
+        }
+        assert item["type"] in ("commune-deleguee", "commune-associee")
+        assert item["codeDepartement"] == "14"

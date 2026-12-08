@@ -9,7 +9,7 @@ from typing import Any, List, Literal, Optional, Union
 from urllib.parse import parse_qs, urlencode
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi_sqlalchemy_monitor import SQLAlchemyMonitor
 from fastapi_sqlalchemy_monitor.action import PrintStatistics, WarnMaxTotalInvocation
 from sqlalchemy import text
@@ -46,6 +46,7 @@ from app.entities.departements import (
 )
 from app.entities.epcis import (
     EPCI_LIST_PARAMS,
+    EpciNature,
     get_epci_commune_codes,
     get_epci_entity_by_code,
     list_epci_entities,
@@ -120,6 +121,12 @@ if SQLALCHEMY_MONITOR_GLOBAL:
             PrintStatistics(),  # Print statistics after each request
         ],
     )
+
+
+def json_text_response(content: str) -> Response:
+    """JSON déjà construit par SQLite : renvoyé tel quel, sans validation
+    Pydantic (response_model ne sert qu'à la documentation OpenAPI)."""
+    return Response(content=content, media_type="application/json")
 
 
 @app.middleware("http")
@@ -224,7 +231,7 @@ async def get_commune_by_code(
     Champ **aom** (`fields=aom`) : AOM associée `{code, nom}` (uniquement sur cet endpoint).
     """
     try:
-        return get_commune_entity_by_code(
+        content = get_commune_entity_by_code(
             code,
             normalize_commune_fields(fields),
             format,
@@ -233,6 +240,7 @@ async def get_commune_by_code(
             COMMUNES_CONFIG,
             allow_aom=True,
         )
+        return json_text_response(content)
     except HTTPException:
         raise
     except Exception as e:
@@ -304,10 +312,7 @@ async def list_communes(
             geometry=geometry,
             type=type,
         )
-        if format is not None and format == "geojson":
-            return {"type": "FeatureCollection", "features": content}
-        else:
-            return content
+        return json_text_response(content)
     except HTTPException:
         raise
     except Exception as e:
@@ -348,7 +353,7 @@ async def get_commune_associee_deleguee_by_code(
     Récupérer une commune associée (**COMA**) ou déléguée (**COMD**) par code INSEE.
     """
     try:
-        return get_commune_entity_by_code(
+        content = get_commune_entity_by_code(
             code,
             normalize_commune_associees_deleguees_fields(fields),
             format,
@@ -356,6 +361,7 @@ async def get_commune_associee_deleguee_by_code(
             db,
             COMMUNES_ASSOCIEES_CONFIG,
         )
+        return json_text_response(content)
     except HTTPException:
         raise
     except Exception as e:
@@ -399,7 +405,7 @@ async def list_communes_associees_deleguees(
     """
     try:
         dep_code = resolve_code_departement_filter(codeDepartement)
-        return list_commune_entities(
+        content = list_commune_entities(
             db,
             COMMUNES_ASSOCIEES_CONFIG,
             nom=nom,
@@ -413,6 +419,7 @@ async def list_communes_associees_deleguees(
             limit=limit,
             offset=offset,
         )
+        return json_text_response(content)
     except HTTPException:
         raise
     except Exception as e:
@@ -445,7 +452,7 @@ async def list_departements(
     Recherche **nom** : tri par pertinence, champ `_score` (0–1, absolu).
     """
     try:
-        return list_departement_entities(
+        content = list_departement_entities(
             db,
             nom=nom,
             zone=zone,
@@ -457,6 +464,7 @@ async def list_departements(
             limit=limit,
             offset=offset,
         )
+        return json_text_response(content)
     except HTTPException:
         raise
     except Exception as e:
@@ -477,8 +485,6 @@ async def list_departements(
 async def list_departement_communes(
     code: str,
     nom: Optional[str] = COMMUNE_LIST_PARAMS["nom"],
-    lat: Optional[float] = COMMUNE_LIST_PARAMS["lat"],
-    lon: Optional[float] = COMMUNE_LIST_PARAMS["lon"],
     codePostal: Optional[str] = COMMUNE_LIST_PARAMS["codePostal"],
     codeRegion: Optional[str] = COMMUNE_LIST_PARAMS["codeRegion"],
     fields: Optional[list[CommuneField]] = Depends(get_commune_fields),
@@ -496,12 +502,10 @@ async def list_departement_communes(
                 status_code=404,
                 detail=f"Département avec le code {code} non trouvé",
             )
-        return list_commune_entities(
+        content = list_commune_entities(
             db,
             COMMUNES_CONFIG,
             nom=nom,
-            lat=lat,
-            lon=lon,
             code_postal=codePostal,
             code_departement=code,
             region=codeRegion,
@@ -510,6 +514,7 @@ async def list_departement_communes(
             limit=limit,
             offset=offset,
         )
+        return json_text_response(content)
     except HTTPException:
         raise
     except Exception as e:
@@ -545,7 +550,8 @@ async def get_departement_by_code(
     Par défaut : **nom**, **code**, **codeRegion**.
     """
     try:
-        return get_departement_entity_by_code(code, fields, format, db)
+        content = get_departement_entity_by_code(code, fields, format, db)
+        return json_text_response(content)
     except HTTPException:
         raise
     except Exception as e:
@@ -577,7 +583,7 @@ async def list_regions(
     Recherche **nom** : tri par pertinence, champ `_score` (0–1, absolu).
     """
     try:
-        return list_region_entities(
+        content = list_region_entities(
             db,
             nom=nom,
             zone=zone,
@@ -588,6 +594,7 @@ async def list_regions(
             limit=limit,
             offset=offset,
         )
+        return json_text_response(content)
     except HTTPException:
         raise
     except Exception as e:
@@ -618,7 +625,7 @@ async def list_region_departements(
                 status_code=404,
                 detail=f"Région avec le code {code} non trouvée",
             )
-        return list_departement_entities(
+        content = list_departement_entities(
             db,
             nom=nom,
             region=code,
@@ -626,6 +633,7 @@ async def list_region_departements(
             limit=limit,
             offset=offset,
         )
+        return json_text_response(content)
     except HTTPException:
         raise
     except Exception as e:
@@ -646,8 +654,6 @@ async def list_region_departements(
 async def list_region_communes(
     code: str,
     nom: Optional[str] = COMMUNE_LIST_PARAMS["nom"],
-    lat: Optional[float] = COMMUNE_LIST_PARAMS["lat"],
-    lon: Optional[float] = COMMUNE_LIST_PARAMS["lon"],
     codePostal: Optional[str] = COMMUNE_LIST_PARAMS["codePostal"],
     codeDepartement: Optional[str] = COMMUNE_LIST_PARAMS["codeDepartement"],
     fields: Optional[list[CommuneField]] = Depends(get_commune_fields),
@@ -666,12 +672,10 @@ async def list_region_communes(
                 detail=f"Région avec le code {code} non trouvée",
             )
         dep_code = resolve_code_departement_filter(codeDepartement)
-        return list_commune_entities(
+        content = list_commune_entities(
             db,
             COMMUNES_CONFIG,
             nom=nom,
-            lat=lat,
-            lon=lon,
             code_postal=codePostal,
             code_departement=dep_code,
             region=code,
@@ -680,6 +684,7 @@ async def list_region_communes(
             limit=limit,
             offset=offset,
         )
+        return json_text_response(content)
     except HTTPException:
         raise
     except Exception as e:
@@ -715,7 +720,8 @@ async def get_region_by_code(
     Par défaut : **nom**, **code**.
     """
     try:
-        return get_region_entity_by_code(code, fields, format, db)
+        content = get_region_entity_by_code(code, fields, format, db)
+        return json_text_response(content)
     except HTTPException:
         raise
     except Exception as e:
@@ -735,6 +741,7 @@ async def get_region_by_code(
 async def list_epcis(
     nom: Optional[str] = EPCI_LIST_PARAMS["nom"],
     code: Optional[str] = EPCI_LIST_PARAMS["code"],
+    type: Optional[list[EpciNature]] = EPCI_LIST_PARAMS["type"],
     fields: Optional[list[str]] = EPCI_LIST_PARAMS["fields"],
     codeDepartement: Optional[str] = EPCI_LIST_PARAMS["codeDepartement"],
     codeRegion: Optional[str] = EPCI_LIST_PARAMS["codeRegion"],
@@ -747,6 +754,8 @@ async def list_epcis(
     """
     Lister les EPCI (CA, CU, CC, METRO, MET69).
 
+    Filtre **type** : une ou plusieurs natures juridiques parmi CA, CU, CC,
+    MET69, METRO (ex. `type=CA,CU`).
     Par défaut : **nom**, **code**, **codesDepartements**, **codesRegions**, **population**.
     Recherche **nom** : tri par pertinence, champ `_score` (0–1, absolu).
     """
@@ -755,6 +764,7 @@ async def list_epcis(
             db,
             nom=nom,
             code=code,
+            natures=[t.value for t in type] if type else None,
             fields=fields,
             code_departement=codeDepartement,
             code_region=codeRegion,
@@ -763,9 +773,7 @@ async def list_epcis(
             limit=limit,
             offset=offset,
         )
-        if format == "geojson":
-            return {"type": "FeatureCollection", "features": content}
-        return content
+        return json_text_response(content)
     except HTTPException:
         raise
     except Exception as e:
@@ -786,8 +794,6 @@ async def list_epcis(
 async def list_epci_communes(
     code: str,
     nom: Optional[str] = COMMUNE_LIST_PARAMS["nom"],
-    lat: Optional[float] = COMMUNE_LIST_PARAMS["lat"],
-    lon: Optional[float] = COMMUNE_LIST_PARAMS["lon"],
     codePostal: Optional[str] = COMMUNE_LIST_PARAMS["codePostal"],
     fields: Optional[list[CommuneField]] = Depends(get_commune_fields),
     boost: Optional[str] = COMMUNE_LIST_PARAMS["boost"],
@@ -801,12 +807,10 @@ async def list_epci_communes(
     """
     try:
         commune_codes = get_epci_commune_codes(db, code)
-        return list_commune_entities(
+        content = list_commune_entities(
             db,
             COMMUNES_CONFIG,
             nom=nom,
-            lat=lat,
-            lon=lon,
             code_postal=codePostal,
             commune_codes=commune_codes,
             interco_code=code,
@@ -815,6 +819,7 @@ async def list_epci_communes(
             limit=limit,
             offset=offset,
         )
+        return json_text_response(content)
     except HTTPException:
         raise
     except Exception as e:
@@ -858,7 +863,8 @@ async def get_epci_by_code(
     Par défaut : **nom**, **code**, **codesDepartements**, **codesRegions**, **population**.
     """
     try:
-        return get_epci_entity_by_code(code, fields, format, db, geometry)
+        content = get_epci_entity_by_code(code, fields, format, db, geometry)
+        return json_text_response(content)
     except HTTPException:
         raise
     except Exception as e:
@@ -873,7 +879,7 @@ async def get_epci_by_code(
 )
 async def list_intercommunalites(
     nom: Optional[str] = INTERCOMMUNALITE_LIST_PARAMS["nom"],
-    type: Optional[str] = INTERCOMMUNALITE_LIST_PARAMS["type"],
+    type: Optional[list[str]] = INTERCOMMUNALITE_LIST_PARAMS["type"],
     codeDepartement: Optional[str] = INTERCOMMUNALITE_LIST_PARAMS["codeDepartement"],
     codeRegion: Optional[str] = INTERCOMMUNALITE_LIST_PARAMS["codeRegion"],
     fields: Optional[list[str]] = INTERCOMMUNALITE_LIST_PARAMS["fields"],
@@ -885,20 +891,22 @@ async def list_intercommunalites(
     Lister toutes les intercommunalités (sans filtre EPCI).
 
     Par défaut : **nom**, **code**.
-    Filtre **type** : nature juridique (CC, CA, CU, METRO, SIVOM, etc.).
+    Filtre **type** : une ou plusieurs natures juridiques (CC, CA, CU, METRO,
+    SIVOM, etc. ; ex. `type=SIVU,SIVOM`).
     Recherche **nom** : tri par pertinence, champ `_score` (0–1, absolu).
     """
     try:
-        return list_intercommunalite_entities(
+        content = list_intercommunalite_entities(
             db,
             nom=nom,
-            type_filter=type,
+            natures=type,
             fields=fields,
             code_departement=codeDepartement,
             code_region=codeRegion,
             limit=limit,
             offset=offset,
         )
+        return json_text_response(content)
     except HTTPException:
         raise
     except Exception as e:
@@ -918,8 +926,6 @@ async def list_intercommunalites(
 async def list_groupement_communes(
     code: str,
     nom: Optional[str] = COMMUNE_LIST_PARAMS["nom"],
-    lat: Optional[float] = COMMUNE_LIST_PARAMS["lat"],
-    lon: Optional[float] = COMMUNE_LIST_PARAMS["lon"],
     codePostal: Optional[str] = COMMUNE_LIST_PARAMS["codePostal"],
     fields: Optional[list[CommuneField]] = Depends(get_commune_fields),
     boost: Optional[str] = COMMUNE_LIST_PARAMS["boost"],
@@ -934,12 +940,10 @@ async def list_groupement_communes(
     """
     try:
         commune_codes = get_groupement_commune_codes(db, code)
-        return list_commune_entities(
+        content = list_commune_entities(
             db,
             COMMUNES_CONFIG,
             nom=nom,
-            lat=lat,
-            lon=lon,
             code_postal=codePostal,
             commune_codes=commune_codes,
             interco_code=code,
@@ -948,6 +952,7 @@ async def list_groupement_communes(
             limit=limit,
             offset=offset,
         )
+        return json_text_response(content)
     except HTTPException:
         raise
     except Exception as e:
@@ -989,7 +994,14 @@ async def get_intercommunalite_by_code(
     Par défaut : **nom**, **code**.
     """
     try:
-        return get_intercommunalite_entity_by_code(code, fields, format, geometry, db)
+        content = get_intercommunalite_entity_by_code(
+            code,
+            fields,
+            format,
+            db=db,
+            geometry=geometry,
+        )
+        return json_text_response(content)
     except HTTPException:
         raise
     except Exception as e:
@@ -1018,7 +1030,7 @@ async def list_aom(
     Recherche **nom** : tri par pertinence, champ `_score` (0–1, absolu).
     """
     try:
-        return list_aom_entities(
+        content = list_aom_entities(
             db,
             nom=nom,
             fields=fields,
@@ -1027,6 +1039,7 @@ async def list_aom(
             limit=limit,
             offset=offset,
         )
+        return json_text_response(content)
     except HTTPException:
         raise
     except Exception as e:
@@ -1046,8 +1059,6 @@ async def list_aom(
 async def list_aom_communes(
     code: str,
     nom: Optional[str] = COMMUNE_LIST_PARAMS["nom"],
-    lat: Optional[float] = COMMUNE_LIST_PARAMS["lat"],
-    lon: Optional[float] = COMMUNE_LIST_PARAMS["lon"],
     codePostal: Optional[str] = COMMUNE_LIST_PARAMS["codePostal"],
     codeDepartement: Optional[str] = COMMUNE_LIST_PARAMS["codeDepartement"],
     codeRegion: Optional[str] = COMMUNE_LIST_PARAMS["codeRegion"],
@@ -1063,12 +1074,10 @@ async def list_aom_communes(
     try:
         commune_codes = get_aom_commune_codes(db, code)
         dep_code = resolve_code_departement_filter(codeDepartement)
-        return list_commune_entities(
+        content = list_commune_entities(
             db,
             COMMUNES_CONFIG,
             nom=nom,
-            lat=lat,
-            lon=lon,
             code_postal=codePostal,
             code_departement=dep_code,
             region=codeRegion,
@@ -1078,6 +1087,7 @@ async def list_aom_communes(
             limit=limit,
             offset=offset,
         )
+        return json_text_response(content)
     except HTTPException:
         raise
     except Exception as e:
@@ -1112,7 +1122,8 @@ async def get_aom_by_code(
     Par défaut : **nom**, **code**, **nbCommunes**, **codesDepartements**, **codesRegions**.
     """
     try:
-        return get_aom_entity_by_code(code, fields, format, db)
+        content = get_aom_entity_by_code(code, fields, format, db)
+        return json_text_response(content)
     except HTTPException:
         raise
     except Exception as e:

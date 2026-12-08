@@ -143,3 +143,19 @@ def test_get_commune_not_found_commune_deleguee(api_get):
     response = api_get("/communes/49069")
     assert response.status_code == 404
     assert "49069" in response.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    ("query", "expected_keys"),
+    [
+        ("fields=contour", {"nom", "code", "contour"}),
+        ("fields=bbox,contour", {"nom", "code", "bbox", "contour"}),
+        ("fields=contour,mairie", {"nom", "code", "contour", "mairie"}),
+        ("geometry=bbox&fields=contour", {"nom", "code", "contour"}),
+    ],
+)
+def test_get_commune_contour_fields(get_json, query, expected_keys):
+    """These used to fail with a 500 (missing centre_geojson / bbox_geojson)."""
+    body = get_json(f"/communes/75056?{query}")
+    assert set(body) == expected_keys
+    assert body["contour"]["type"] in ("Polygon", "MultiPolygon")

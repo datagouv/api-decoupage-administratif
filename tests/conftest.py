@@ -8,6 +8,9 @@ Point them at the instance with the API_BASE_URL environment variable:
 Every URL tested comes from urls_to_test.txt: the tests keep the path
 and query string exactly as written there (typos included) and only
 replace the https://geo.api.gouv.fr host with API_BASE_URL.
+
+The server needs SpatiaLite and a database with communes_geometries.geom
+(built by build_data/7_load_into_spatialite.py).
 """
 
 import os

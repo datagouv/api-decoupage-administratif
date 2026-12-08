@@ -4,9 +4,10 @@ Endpoints et logique métier pour les EPCI (intercommunalités à fiscalité pro
 
 from __future__ import annotations
 
-from typing import Literal, Optional, Union
+from enum import Enum
+from typing import Literal, Optional
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Query
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -22,11 +23,18 @@ from app.entities.intercommunalites import (
     interco_exists as _interco_exists,
 )
 
-EPCI_NATURES = ("CA", "CU", "CC", "MET69", "METRO")
+
+class EpciNature(str, Enum):
+    """Natures juridiques des EPCI ; valeurs acceptées par type sur /epcis."""
+
+    CA = "CA"
+    CU = "CU"
+    CC = "CC"
+    MET69 = "MET69"
+    METRO = "METRO"
 
 
-def epci_nature_filter_sql() -> str:
-    return interco_filter_sql({}, natures=EPCI_NATURES)
+EPCI_NATURES = tuple(nature.value for nature in EpciNature)
 
 
 def epci_exists(db: Session, code: str) -> bool:
@@ -56,6 +64,7 @@ def list_epci_entities(
     *,
     nom: Optional[str] = None,
     code: Optional[str] = None,
+    natures: Optional[list[str]] = None,
     fields: Optional[list[str]] = None,
     code_departement: Optional[str] = None,
     code_region: Optional[str] = None,
@@ -63,11 +72,13 @@ def list_epci_entities(
     geometry: Optional[str] = None,
     limit: Optional[int] = None,
     offset: int = 0,
-) -> Union[dict, list[dict]]:
+) -> str:
+    # natures : sous-ensemble de EPCI_NATURES (validé par EpciNature) ;
+    # sans filtre, toutes les natures d'EPCI.
     return list_interco_entities(
         db,
         nom=nom,
-        natures=EPCI_NATURES,
+        natures=list(dict.fromkeys(natures)) if natures else EPCI_NATURES,
         code=code,
         fields=fields,
         format=format,
@@ -78,7 +89,6 @@ def list_epci_entities(
         offset=offset,
         entity_label="EPCI",
         default_properties=EPCI_DEFAULT_PROPERTIES,
-        default_admin_codes=True,
     )
 
 
@@ -88,7 +98,7 @@ def get_epci_entity_by_code(
     format: Literal["json", "geojson"],
     db: Session,
     geometry: Optional[str] = None,
-):
+) -> str:
     return get_interco_entity_by_code(
         code,
         fields,
@@ -99,13 +109,19 @@ def get_epci_entity_by_code(
         not_found_detail=f"EPCI avec le code {code} non trouvé",
         entity_label="EPCI",
         default_properties=EPCI_DEFAULT_PROPERTIES,
-        default_admin_codes=True,
     )
 
 
 EPCI_LIST_PARAMS = {
     "nom": INTERCOMMUNALITE_LIST_PARAMS["nom"],
     "code": INTERCOMMUNALITE_LIST_PARAMS["code"],
+    "type": Query(
+        None,
+        description=(
+            "Filtrer par nature juridique, une ou plusieurs valeurs séparées "
+            f"par des virgules ({', '.join(EPCI_NATURES)})"
+        ),
+    ),
     "fields": INTERCOMMUNALITE_LIST_PARAMS["fields"],
     "codeDepartement": INTERCOMMUNALITE_LIST_PARAMS["codeDepartement"],
     "codeRegion": INTERCOMMUNALITE_LIST_PARAMS["codeRegion"],
