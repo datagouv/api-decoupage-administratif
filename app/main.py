@@ -46,6 +46,7 @@ from app.entities.departements import (
 )
 from app.entities.epcis import (
     EPCI_LIST_PARAMS,
+    EpciNature,
     get_epci_commune_codes,
     get_epci_entity_by_code,
     list_epci_entities,
@@ -740,6 +741,7 @@ async def get_region_by_code(
 async def list_epcis(
     nom: Optional[str] = EPCI_LIST_PARAMS["nom"],
     code: Optional[str] = EPCI_LIST_PARAMS["code"],
+    type: Optional[list[EpciNature]] = EPCI_LIST_PARAMS["type"],
     fields: Optional[list[str]] = EPCI_LIST_PARAMS["fields"],
     codeDepartement: Optional[str] = EPCI_LIST_PARAMS["codeDepartement"],
     codeRegion: Optional[str] = EPCI_LIST_PARAMS["codeRegion"],
@@ -752,6 +754,8 @@ async def list_epcis(
     """
     Lister les EPCI (CA, CU, CC, METRO, MET69).
 
+    Filtre **type** : une ou plusieurs natures juridiques parmi CA, CU, CC,
+    MET69, METRO (ex. `type=CA,CU`).
     Par défaut : **nom**, **code**, **codesDepartements**, **codesRegions**, **population**.
     Recherche **nom** : tri par pertinence, champ `_score` (0–1, absolu).
     """
@@ -760,6 +764,7 @@ async def list_epcis(
             db,
             nom=nom,
             code=code,
+            natures=[t.value for t in type] if type else None,
             fields=fields,
             code_departement=codeDepartement,
             code_region=codeRegion,
@@ -874,7 +879,7 @@ async def get_epci_by_code(
 )
 async def list_intercommunalites(
     nom: Optional[str] = INTERCOMMUNALITE_LIST_PARAMS["nom"],
-    type: Optional[str] = INTERCOMMUNALITE_LIST_PARAMS["type"],
+    type: Optional[list[str]] = INTERCOMMUNALITE_LIST_PARAMS["type"],
     codeDepartement: Optional[str] = INTERCOMMUNALITE_LIST_PARAMS["codeDepartement"],
     codeRegion: Optional[str] = INTERCOMMUNALITE_LIST_PARAMS["codeRegion"],
     fields: Optional[list[str]] = INTERCOMMUNALITE_LIST_PARAMS["fields"],
@@ -886,14 +891,15 @@ async def list_intercommunalites(
     Lister toutes les intercommunalités (sans filtre EPCI).
 
     Par défaut : **nom**, **code**.
-    Filtre **type** : nature juridique (CC, CA, CU, METRO, SIVOM, etc.).
+    Filtre **type** : une ou plusieurs natures juridiques (CC, CA, CU, METRO,
+    SIVOM, etc. ; ex. `type=SIVU,SIVOM`).
     Recherche **nom** : tri par pertinence, champ `_score` (0–1, absolu).
     """
     try:
         content = list_intercommunalite_entities(
             db,
             nom=nom,
-            type_filter=type,
+            natures=type,
             fields=fields,
             code_departement=codeDepartement,
             code_region=codeRegion,

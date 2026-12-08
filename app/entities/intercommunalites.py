@@ -177,15 +177,14 @@ def interco_filter_sql(
     params: dict,
     *,
     natures: Optional[Sequence[str]] = None,
-    type_filter: Optional[str] = None,
 ) -> str:
     clause = ""
     if natures:
-        quoted = ", ".join(f"'{nature}'" for nature in natures)
-        clause += f" AND nature IN ({quoted})"
-    if type_filter is not None:
-        clause += " AND nature = :type_filter"
-        params["type_filter"] = type_filter
+        placeholders = []
+        for i, nature in enumerate(natures):
+            params[f"nature_{i}"] = nature
+            placeholders.append(f":nature_{i}")
+        clause += f" AND nature IN ({', '.join(placeholders)})"
     return clause
 
 
@@ -212,14 +211,11 @@ def _interco_where(
     *,
     code: Optional[str],
     natures: Optional[Sequence[str]],
-    type_filter: Optional[str],
     code_departement: Optional[str],
     code_region: Optional[str],
 ) -> str:
     """Filtres de list_interco_entities (WHERE ...)."""
-    where = " WHERE 1=1" + interco_filter_sql(
-        params, natures=natures, type_filter=type_filter
-    )
+    where = " WHERE 1=1" + interco_filter_sql(params, natures=natures)
     if code is not None:
         where += " AND siren = :siren"
         params["siren"] = code
@@ -238,7 +234,6 @@ def list_interco_entities(
     nom: Optional[str] = None,
     code: Optional[str] = None,
     natures: Optional[Sequence[str]] = None,
-    type_filter: Optional[str] = None,
     fields: Optional[list[str]] = None,
     code_departement: Optional[str] = None,
     code_region: Optional[str] = None,
@@ -274,7 +269,6 @@ def list_interco_entities(
         params,
         code=code,
         natures=natures,
-        type_filter=type_filter,
         code_departement=code_departement,
         code_region=code_region,
     )
@@ -335,7 +329,7 @@ def list_intercommunalite_entities(
     db: Session,
     *,
     nom: Optional[str] = None,
-    type_filter: Optional[str] = None,
+    natures: Optional[list[str]] = None,
     fields: Optional[list[str]] = None,
     code_departement: Optional[str] = None,
     code_region: Optional[str] = None,
@@ -347,7 +341,7 @@ def list_intercommunalite_entities(
     return list_interco_entities(
         db,
         nom=nom,
-        type_filter=type_filter,
+        natures=list(dict.fromkeys(natures)) if natures else None,
         fields=fields,
         code_departement=code_departement,
         code_region=code_region,
@@ -462,7 +456,10 @@ INTERCOMMUNALITE_LIST_PARAMS = {
     "code": Query(None, description="Recherche par code SIREN"),
     "type": Query(
         None,
-        description="Filtrer par nature juridique (CC, CA, CU, METRO, SIVOM, etc.)",
+        description=(
+            "Filtrer par nature juridique, une ou plusieurs valeurs séparées "
+            "par des virgules (CC, CA, CU, METRO, SIVOM, etc.)"
+        ),
     ),
     "fields": Query(
         None,

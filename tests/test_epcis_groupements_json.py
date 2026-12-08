@@ -76,3 +76,51 @@ def test_list_geojson_geometry(get_json):
     for feature in body["features"]:
         assert_feature(feature, {"Polygon"})
     assert codes(body) == codes(get_json("/epcis?limit=3"))
+
+
+# --- /groupement_collectivites_territoriales?type= ----------------------------------
+
+GROUPEMENTS = "/groupement_collectivites_territoriales"
+
+
+@pytest.fixture(scope="module")
+def all_groupement_types(get_json):
+    """{code: type} of every groupement, to compare the filtered lists with."""
+    return {g["code"]: g["type"] for g in get_json(f"{GROUPEMENTS}?fields=type")}
+
+
+def test_groupement_types_include_non_epci(all_groupement_types):
+    # Any nature is accepted here, not only the EPCI ones.
+    assert {"CC", "CA", "SIVU", "SIVOM", "SMF", "PETR"} <= set(
+        all_groupement_types.values()
+    )
+
+
+@pytest.mark.parametrize(
+    ("url", "types"),
+    [
+        (f"{GROUPEMENTS}?type=SIVOM&fields=type", {"SIVOM"}),
+        (f"{GROUPEMENTS}?type=SIVU,SIVOM&fields=type", {"SIVU", "SIVOM"}),
+        (f"{GROUPEMENTS}?type=SIVU&type=SIVOM&fields=type", {"SIVU", "SIVOM"}),
+        (f"{GROUPEMENTS}?type=CC,SIVOM,SIVOM&fields=type", {"CC", "SIVOM"}),
+    ],
+)
+def test_groupements_by_type(get_json, all_groupement_types, url, types):
+    # Several types used to keep only the last one.
+    body = get_json(url)
+    found = codes(body)
+    assert len(found) == len(set(found)), "duplicate codes"
+    assert {g["type"] for g in body} == types
+    assert set(found) == {
+        code for code, nature in all_groupement_types.items() if nature in types
+    }
+
+
+def test_groupements_unknown_type_is_empty(get_json):
+    assert get_json(f"{GROUPEMENTS}?type=foo") == []
+
+
+def test_groupements_type_with_departement(get_json):
+    body = get_json(f"{GROUPEMENTS}?type=CA,METRO&codeDepartement=13&fields=type")
+    assert {g["type"] for g in body} == {"CA", "METRO"}
+    assert "200054807" in codes(body)  # Métropole d'Aix-Marseille-Provence

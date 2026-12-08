@@ -91,6 +91,109 @@ def test_search_by_exact_nom_scores_one(get_json):
     assert body[0]["_score"] == 1.0
 
 
+# --- /epcis?type= ----------------------------------------------------------------
+
+
+def natures_by_code(body) -> dict[str, str]:
+    """{code: type} of a JSON list or of a GeoJSON FeatureCollection."""
+    if isinstance(body, dict) and body.get("type") == "FeatureCollection":
+        body = [f["properties"] for f in body["features"]]
+    return {e["code"]: e["type"] for e in body}
+
+
+@pytest.fixture(scope="module")
+def all_natures(get_json):
+    """{code: type} of every EPCI, to compare the filtered lists with."""
+    return natures_by_code(get_json("/epcis?fields=nom,code,type"))
+
+
+def expected_codes(all_natures, natures) -> set[str]:
+    return {code for code, nature in all_natures.items() if nature in natures}
+
+
+def test_all_epcis_have_a_known_nature(all_natures):
+    assert set(all_natures.values()) == {"CA", "CU", "CC", "MET69", "METRO"}
+
+
+@pytest.mark.parametrize("nature", ["CA", "CU", "CC", "MET69", "METRO"])
+def test_list_by_type(get_json, all_natures, nature):
+    body = get_json(f"/epcis?type={nature}&fields=nom,code,type")
+    assert body, "no result"
+    assert set(natures_by_code(body).values()) == {nature}
+    assert set(codes(body)) == expected_codes(all_natures, {nature})
+
+
+def test_list_by_type_met69_is_lyon(get_json):
+    body = get_json("/epcis?type=MET69")
+    assert codes(body) == ["200046977"]  # Métropole de Lyon
+
+
+def test_type_default_fields(get_json):
+    for epci in get_json("/epcis?type=CU"):
+        assert set(epci) == EPCI_DEFAULT_FIELDS
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "/epcis?type=CA,CU&fields=nom,code,type",
+        "/epcis?type=CA&type=CU&fields=nom,code,type",
+        "/epcis?type=CA,%20CU&fields=nom,code,type",
+    ],
+)
+def test_list_by_several_types(get_json, all_natures, url):
+    body = get_json(url)
+    found = codes(body)
+    assert len(found) == len(set(found)), "duplicate EPCI codes"
+    assert set(natures_by_code(body).values()) == {"CA", "CU"}
+    assert set(found) == expected_codes(all_natures, {"CA", "CU"})
+
+
+def test_duplicate_type_counts_once(get_json):
+    assert get_json("/epcis?type=CA,CA") == get_json("/epcis?type=CA")
+
+
+def test_all_types_is_same_as_no_filter(get_json):
+    assert get_json("/epcis?type=CA,CU,CC,MET69,METRO") == get_json("/epcis")
+
+
+def test_type_with_departement(get_json):
+    body = get_json("/epcis?type=METRO,CA&codeDepartement=13&fields=nom,code,type")
+    assert natures_by_code(body) == {
+        "200035087": "CA",  # CA Terre de Provence
+        "241300417": "CA",  # CA d'Arles-Crau-Camargue-Montagnette
+        "200054807": "METRO",  # Métropole d'Aix-Marseille-Provence
+    }
+
+
+def test_type_with_nom(get_json):
+    body = get_json("/epcis?nom=Marseille&type=METRO&fields=nom,code,type")
+    assert body[0]["code"] == "200054807"
+    assert set(natures_by_code(body).values()) == {"METRO"}
+    # The same search restricted to another nature does not find it.
+    body = get_json("/epcis?nom=Marseille&type=CC&fields=nom,code,type")
+    assert "200054807" not in codes(body)
+    assert set(natures_by_code(body).values()) <= {"CC"}
+
+
+def test_type_geojson_with_limit(get_json):
+    body = get_json("/epcis?type=METRO&format=geojson&fields=nom,code,type&limit=5")
+    assert_feature_collection(body, {"Point"})
+    assert len(body["features"]) == 5
+    assert set(natures_by_code(body).values()) == {"METRO"}
+
+
+@pytest.mark.parametrize("nature", ["SIVOM", "foo", "ca", "CA,foo"])
+def test_unknown_type_is_rejected(api_get, nature):
+    response = api_get(f"/epcis?type={nature}")
+    assert response.status_code == 422, response.text
+
+
+def test_nature_parameter_is_ignored(get_json):
+    # The filter is type (like the field), nature is an unknown parameter.
+    assert get_json("/epcis?nature=CA") == get_json("/epcis")
+
+
 # --- /epcis/{code} -----------------------------------------------------------------
 
 
