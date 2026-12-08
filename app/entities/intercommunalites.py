@@ -84,8 +84,8 @@ def interco_field_json_sql(geojson: bool = False) -> dict[str, str]:
             "SELECT json_group_array(trim(j.value)) FROM json_each(c.membres_siren) AS j"
             " WHERE trim(COALESCE(j.value, '')) <> '')) ELSE json('[]') END"
         ),
-        # Surface stockée (calculée au chargement, voir
-        # build_data/7_load_into_spatialite.py --migrate-surface).
+        # Surface stockée, calculée au chargement (geometry_columns de
+        # build_data/7_load_into_spatialite.py).
         "surface": "c.surface",
         "contour": geojson_column_sql("geometry_geojson"),
         "centre": geojson_column_sql("centre_geojson"),

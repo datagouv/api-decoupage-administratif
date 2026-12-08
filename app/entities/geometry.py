@@ -2,26 +2,11 @@
 
 from __future__ import annotations
 
-import json
 from typing import Optional
 
 from pyproj import Geod
 
 _GEOD = Geod(ellps="WGS84")
-
-
-def parse_geometry(geom_str):
-    """
-    Parse geometry from GeoJSON string.
-    Returns a GeoJSON geometry dict or None.
-    """
-    if not geom_str:
-        return None
-
-    try:
-        return json.loads(geom_str)
-    except (json.JSONDecodeError, ValueError, TypeError):
-        return None
 
 
 def compute_surface_hectares(geom_shape) -> Optional[float]:
