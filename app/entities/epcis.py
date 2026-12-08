@@ -63,7 +63,8 @@ def list_epci_entities(
     geometry: Optional[str] = None,
     limit: Optional[int] = None,
     offset: int = 0,
-) -> Union[dict, list[dict]]:
+    as_json_text: bool = False,
+) -> Union[str, dict, list[dict]]:
     return list_interco_entities(
         db,
         nom=nom,
@@ -79,6 +80,7 @@ def list_epci_entities(
         entity_label="EPCI",
         default_properties=EPCI_DEFAULT_PROPERTIES,
         default_admin_codes=True,
+        as_json_text=as_json_text,
     )
 
 
@@ -88,6 +90,8 @@ def get_epci_entity_by_code(
     format: Literal["json", "geojson"],
     db: Session,
     geometry: Optional[str] = None,
+    *,
+    as_json_text: bool = False,
 ):
     return get_interco_entity_by_code(
         code,
@@ -100,6 +104,7 @@ def get_epci_entity_by_code(
         entity_label="EPCI",
         default_properties=EPCI_DEFAULT_PROPERTIES,
         default_admin_codes=True,
+        as_json_text=as_json_text,
     )
 
 

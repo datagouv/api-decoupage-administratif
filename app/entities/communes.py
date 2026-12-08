@@ -22,7 +22,7 @@ from app.nom_search import (
     nom_search_sql_clause,
 )
 from app.normalize_string import normalize_string
-from app.schemas import CommuneResponseSchema
+from app.sql_json import comma_list_sql, geojson_column_sql
 
 match_type_params_with_sql_dict = {
     "arrondissement-municipal": "ARM",
@@ -176,10 +176,13 @@ def locate_commune_at_point(
     region: Optional[str] = None,
     format: Optional[str] = None,
     geometry: Optional[str] = None,
-) -> CommuneResponseSchema:
+    as_json_text: bool = False,
+):
     """
     Commune au point, ou la plus proche (SQL SpatiaLite, voir
     locate_commune_row_spatialite). La vue communes doit avoir la colonne geom.
+    Si as_json_text (et champs pris en charge), renvoie le JSON de la réponse
+    construit par SQLite : liste d'un objet, ou FeatureCollection d'une Feature.
     """
     if format is not None and format == "geojson":
         if geometry is None:
@@ -192,6 +195,43 @@ def locate_commune_at_point(
         if getattr(checkType, geometry) not in fields:
             fields.append(checkType(dict_apigeo[geometry]))
     list_properties, requested_fields, _ = resolve_commune_field_lists(fields, config)
+
+    if as_json_text and commune_sql_json_supported(config, requested_fields):
+        # Localisation sur des colonnes légères, puis JSON construit par SQLite.
+        located = locate_commune_row_spatialite(
+            db,
+            ["code_insee", "type_commune"],
+            lon,
+            lat,
+            config,
+            nom_recherche=nom_recherche,
+            code_postal=code_postal,
+            code_departement=code_departement,
+            region=region,
+        )
+        if located is None:
+            raise HTTPException(status_code=404, detail=config.not_found_point)
+        geojson_geometry = (
+            getattr(geometry, "value", geometry) if format == "geojson" else None
+        )
+        content = commune_json_one(
+            db,
+            list_properties,
+            requested_fields,
+            " WHERE code_insee = :code AND type_commune = :type_commune",
+            {"code": located[0], "type_commune": located[1]},
+            config=config,
+            geojson_geometry=geojson_geometry,
+            # Le chemin Python lit toujours la géométrie ici : repli mairie →
+            # centre quel que soit fields.
+            mairie_fallback=True,
+        )
+        if content is None:
+            raise HTTPException(status_code=404, detail=config.not_found_point)
+        if format == "geojson":
+            return '{"type":"FeatureCollection","features":[' + content + "]}"
+        return "[" + content + "]"
+
     # Toujours lu (une seule ligne) : sa présence active centre, bbox et le
     # repli mairie → centre dans build_commune_properties.
     if "geometry_geojson" not in list_properties:
@@ -912,13 +952,50 @@ def get_commune_entity_by_code(
     config: CommunesEndpointConfig,
     *,
     allow_aom: bool = False,
+    as_json_text: bool = False,
 ):
-
+    """
+    Commune par code. Si as_json_text (et champs pris en charge), renvoie le
+    JSON de la réponse construit par SQLite (objet, ou Feature si geojson).
+    """
     list_properties, requested_fields, _ = resolve_commune_field_lists(
         fields,
         config,
         allow_aom=allow_aom,
     )
+    if as_json_text and commune_sql_json_supported(config, requested_fields):
+        if not requested_fields:
+            # Sans fields : les propriétés par défaut (comme le chemin Python,
+            # qui renvoie toutes les colonnes de default_properties).
+            requested_fields = [
+                dict_apigeo_reverse[column] for column in config.default_properties
+            ]
+        geojson_geometry = None
+        if format == "geojson":
+            if geometry is None:
+                geometry = "centre"
+            # Géométrie inconnue : même erreur que le chemin Python.
+            geojson_geometry = getattr(CommuneField, geometry).value
+        sql_params: dict = {"code": code}
+        if config.label == "commune":
+            type_filter = " AND type_commune IN ('COM', 'ARM')"
+        else:
+            type_filter = config.type_filter_sql(sql_params)
+        content = commune_json_one(
+            db,
+            list_properties,
+            requested_fields,
+            f" WHERE code_insee = :code{type_filter}",
+            sql_params,
+            config=config,
+            geojson_geometry=geojson_geometry,
+        )
+        if content is None:
+            raise HTTPException(
+                status_code=404,
+                detail=config.not_found_code.format(code=code),
+            )
+        return content
     query_columns = list(list_properties)
 
     if format is not None and format == "geojson":
@@ -970,19 +1047,6 @@ def get_commune_entity_by_code(
     )
 
 
-def _geojson_column_sql(column: str) -> str:
-    # Comme parse_geometry : JSON invalide ou vide → null.
-    return f"CASE WHEN json_valid(c.{column}) THEN json(c.{column}) END"
-
-
-def _comma_list_sql(column: str) -> str:
-    # Comme value.split(",") if value else [] : "a,b" → ["a","b"].
-    return (
-        f"CASE WHEN COALESCE(c.{column}, '') = '' THEN json('[]') "
-        f"ELSE json('[\"' || replace(c.{column}, ',', '\",\"') || '\"]') END"
-    )
-
-
 # Champ API → expression SQLite qui donne sa valeur JSON, à partir des colonnes
 # de la sous-requête « c » de list_commune_entities. L'ordre est celui de
 # CommuneResponseSchema (ordre de sortie de FastAPI avec response_model).
@@ -1011,31 +1075,205 @@ COMMUNE_FIELD_JSON_SQL: dict[str, str] = {
         "json_object('code', c.code_region, 'nom', "
         "(SELECT libelle FROM regions_metadata WHERE reg = c.code_region))"
     ),
-    "codesPostaux": _comma_list_sql("codes_postaux"),
+    "codesPostaux": comma_list_sql("codes_postaux"),
     "population": "c.population",
     "surface": "c.surface",
-    "anciensCodes": _comma_list_sql("anciens_codes"),
+    "anciensCodes": comma_list_sql("anciens_codes"),
     "zone": "c.zone",
-    "contour": _geojson_column_sql("geometry_geojson"),
-    "centre": _geojson_column_sql("centre_geojson"),
-    "bbox": _geojson_column_sql("bbox_geojson"),
-    "mairie": _geojson_column_sql("mairie_geojson"),
+    "contour": geojson_column_sql("geometry_geojson"),
+    "centre": geojson_column_sql("centre_geojson"),
+    "bbox": geojson_column_sql("bbox_geojson"),
+    "mairie": geojson_column_sql("mairie_geojson"),
 }
+
+
+def _from_parent_sql(child_column: str, parent_column: str) -> str:
+    # Comme enrich_commune_from_parent : valeur vide sur la ligne COMA/COMD →
+    # celle de la commune parente COM (jointure « p », voir
+    # COMMUNE_PARENT_JOIN_SQL).
+    return (
+        f"CASE WHEN COALESCE(c.{child_column}, '') = '' AND p.com IS NOT NULL "
+        f"THEN p.{parent_column} ELSE c.{child_column} END"
+    )
+
+
+# Commune parente (type COM) d'une COMA/COMD, sauf si chefLieu est le code de
+# la ligne elle-même (enrich_commune_from_parent ne fait alors rien).
+COMMUNE_PARENT_JOIN_SQL = (
+    " LEFT JOIN communes_metadata AS p ON p.com = c.commune_parente"
+    f" AND p.typecom = '{COMMUNE_TYPE_COM}' AND c.commune_parente <> c.code_insee"
+)
+
+_ASSOCIEE_DEP_SQL = _from_parent_sql("code_departement", "dep")
+_ASSOCIEE_REG_SQL = _from_parent_sql("code_region", "reg")
+_ASSOCIEE_EPCI_CODE_SQL = _from_parent_sql("siren_interco", "siren_interco")
+_ASSOCIEE_EPCI_NOM_SQL = (
+    "CASE WHEN COALESCE(c.nom_interco, '') = '' "
+    "AND COALESCE(p.nom_interco, '') <> '' THEN p.nom_interco ELSE c.nom_interco END"
+)
+_ASSOCIEE_TYPE_SQL = (
+    "CASE c.type_commune "
+    + " ".join(
+        f"WHEN '{raw}' THEN '{label}'" for raw, label in COMMUNE_TYPE_API_LABEL.items()
+    )
+    + " ELSE c.type_commune END"
+)
+
+# /communes_associees_deleguees : comme COMMUNE_FIELD_JSON_SQL, dans l'ordre de
+# CommuneAssocieeDelegueeResponseSchema, avec chefLieu, le type en libellé
+# (map_type_label) et département, région et EPCI repris de la commune parente
+# s'ils manquent (enrich_from_parent). Un champ demandé est toujours une cible
+# de l'enrichissement (associee_parent_enrich_targets).
+COMMUNE_ASSOCIEE_FIELD_JSON_SQL: dict[str, str] = {
+    "nom": "c.nom",
+    "code": "c.code_insee",
+    "chefLieu": "c.commune_parente",
+    "type": _ASSOCIEE_TYPE_SQL,
+    "codeDepartement": _ASSOCIEE_DEP_SQL,
+    "departement": (
+        f"json_object('code', {_ASSOCIEE_DEP_SQL}, 'nom', "
+        "(SELECT libelle FROM departements_metadata "
+        f"WHERE dep = {_ASSOCIEE_DEP_SQL}))"
+    ),
+    "codeEpci": _ASSOCIEE_EPCI_CODE_SQL,
+    "epci": (
+        f"CASE WHEN COALESCE({_ASSOCIEE_EPCI_CODE_SQL}, '') <> '' "
+        f"OR COALESCE({_ASSOCIEE_EPCI_NOM_SQL}, '') <> '' "
+        f"THEN json_object('code', {_ASSOCIEE_EPCI_CODE_SQL}, "
+        f"'nom', {_ASSOCIEE_EPCI_NOM_SQL}) "
+        f"ELSE {_ASSOCIEE_EPCI_NOM_SQL} END"
+    ),
+    "codeRegion": _ASSOCIEE_REG_SQL,
+    "region": (
+        f"json_object('code', {_ASSOCIEE_REG_SQL}, 'nom', "
+        f"(SELECT libelle FROM regions_metadata WHERE reg = {_ASSOCIEE_REG_SQL}))"
+    ),
+    "surface": "c.surface",
+    "contour": geojson_column_sql("geometry_geojson"),
+    "centre": geojson_column_sql("centre_geojson"),
+    "bbox": geojson_column_sql("bbox_geojson"),
+    # Seulement comme géométrie GeoJSON (geometry=mairie sur /{code}).
+    "mairie": geojson_column_sql("mairie_geojson"),
+}
+
+
+def commune_json_join_sql(config: "CommunesEndpointConfig") -> str:
+    """Jointure à ajouter après la sous-requête « c » (commune parente)."""
+    return COMMUNE_PARENT_JOIN_SQL if config.enrich_from_parent else ""
+
+
+def commune_json_columns(
+    columns: List[str],
+    config: "CommunesEndpointConfig",
+) -> List[str]:
+    """Colonnes de la sous-requête « c » : celles demandées, plus celles que
+    lisent les expressions de commune_json_select_sql pour cet endpoint."""
+    columns = list(columns)
+    if config.enrich_from_parent or config.map_type_label:
+        for column in ("code_insee", "commune_parente", "type_commune"):
+            if column not in columns:
+                columns.append(column)
+    return columns
+
+
+# Champs sans expression SQL (COMMUNE_FIELD_JSON_SQL) : chemin Python.
+# get_commune_fields ne les laisse pas passer aujourd'hui (absents de
+# CommuneField).
+SQL_JSON_UNSUPPORTED_FIELDS = frozenset(
+    {"intercommunalites", COMMUNE_INTERCO_COMPETENCES_FIELD, COMMUNE_AOM_FIELD}
+)
+
+
+def commune_sql_json_supported(
+    config: "CommunesEndpointConfig",
+    requested_fields: List[Any],
+) -> bool:
+    """JSON construit par SQLite possible : pas de champ de
+    SQL_JSON_UNSUPPORTED_FIELDS."""
+    return not SQL_JSON_UNSUPPORTED_FIELDS.intersection(requested_fields)
+
+
+def commune_json_one(
+    db: Session,
+    list_properties: List[str],
+    requested_fields: List[Any],
+    where: str,
+    params: dict,
+    *,
+    config: "CommunesEndpointConfig",
+    geojson_geometry: Optional[str] = None,
+    mairie_fallback: Optional[bool] = None,
+) -> Optional[str]:
+    """
+    JSON (objet commune, ou Feature si geojson_geometry) de la première ligne
+    de la vue communes qui vérifie where (« WHERE ... »), construit par SQLite.
+    None si aucune ligne.
+    """
+    requested = {getattr(field, "value", field) for field in requested_fields}
+    if mairie_fallback is None:
+        mairie_fallback = "contour" in requested
+    columns = commune_json_columns(list_properties, config)
+    for field, column in (
+        ("contour", "geometry_geojson"),
+        ("mairie", "mairie_geojson"),
+    ):
+        if (field in requested or field == geojson_geometry) and column not in columns:
+            columns.append(column)
+    if geojson_geometry is not None:
+        column = dict_apigeo[geojson_geometry]
+        if column not in columns:
+            columns.append(column)
+    if mairie_fallback and "mairie_geojson" in columns:
+        for column in ("geometry_geojson", "centre_geojson"):
+            if column not in columns:
+                columns.append(column)
+    row_json_sql = commune_json_select_sql(
+        requested_fields,
+        geojson_geometry,
+        mairie_fallback=mairie_fallback,
+        config=config,
+    )
+    row = db.execute(
+        text(
+            f"SELECT {row_json_sql} FROM "
+            f"(SELECT {', '.join(columns)} FROM communes {where} LIMIT 1) AS c"
+            f"{commune_json_join_sql(config)}"
+        ),
+        params,
+    ).fetchone()
+    return row[0] if row else None
 
 
 def commune_json_select_sql(
     requested_fields: List[Any],
     geojson_geometry: Optional[str] = None,
+    score_sql: Optional[str] = None,
+    mairie_fallback: Optional[bool] = None,
+    config: "CommunesEndpointConfig" = COMMUNES_CONFIG,
 ) -> str:
     """
     Expression SQLite qui construit, pour chaque ligne de la sous-requête « c »,
     l'objet commune en JSON (ou la Feature GeoJSON si geojson_geometry est
     donné). Mêmes règles que build_commune_properties pour /communes.
+    score_sql : expression JSON du champ _score (recherche par nom), placé
+    après nom et code comme dans CommuneResponseSchema.
+    mairie_fallback : mairie absente → centre (défaut : si contour est demandé,
+    comme build_commune_properties, qui ne lit alors la géométrie que pour le
+    contour). La sous-requête « c » doit alors avoir centre_geojson.
+    config : avec enrich_from_parent (COMA/COMD), champs de
+    COMMUNE_ASSOCIEE_FIELD_JSON_SQL ; la requête doit alors ajouter
+    commune_json_join_sql(config) après « c ».
     """
     requested = {getattr(field, "value", field) for field in requested_fields}
-    field_sql = dict(COMMUNE_FIELD_JSON_SQL)
-    if "contour" in requested:
-        # Avec le contour, mairie absente → centre (comme build_commune_properties).
+    if mairie_fallback is None:
+        mairie_fallback = "contour" in requested
+    field_sql = dict(
+        COMMUNE_ASSOCIEE_FIELD_JSON_SQL
+        if config.enrich_from_parent
+        else COMMUNE_FIELD_JSON_SQL
+    )
+    if mairie_fallback:
+        # Mairie absente → centre (comme build_commune_properties).
         field_sql["mairie"] = (
             "CASE WHEN json_valid(c.geometry_geojson) "
             f"THEN COALESCE({field_sql['mairie']}, {field_sql['centre']}) "
@@ -1048,6 +1286,8 @@ def commune_json_select_sql(
         if (field in ("nom", "code") or field in requested)
         and field != geojson_geometry
     ]
+    if score_sql is not None:
+        pairs.insert(2, f"'_score', {score_sql}")
     properties_sql = f"json_object({', '.join(pairs)})"
     if geojson_geometry is None:
         return properties_sql
@@ -1055,6 +1295,83 @@ def commune_json_select_sql(
         f"json_object('type', 'Feature', 'properties', {properties_sql}, "
         f"'geometry', {field_sql[geojson_geometry]})"
     )
+
+
+def commune_nom_search_json_rows(
+    db: Session,
+    list_properties: List[str],
+    requested_fields: List[Any],
+    geojson_geometry: Optional[str],
+    where: str,
+    where_nom: str,
+    params: dict,
+    nom_recherche: str,
+    *,
+    config: "CommunesEndpointConfig",
+    boost_population: bool,
+    limit: Optional[int],
+    offset: int,
+) -> list:
+    """
+    Recherche par nom, JSON construit par SQLite. Python ne fait que le score
+    (nom_match_score), le tri et la pagination, sur des colonnes légères ;
+    SQLite construit ensuite les objets des seules communes retenues, avec
+    _score, dans l'ordre du classement. Mêmes résultats que le chemin Python
+    de list_commune_entities.
+    """
+    candidates = db.execute(
+        text(
+            "SELECT code_insee, type_commune, nom, nom_recherche, population "
+            f"FROM communes{where_nom} LIMIT :candidate_limit"
+        ),
+        {**params, "candidate_limit": NOM_SEARCH_CANDIDATE_LIMIT},
+    ).fetchall()
+
+    scored = []
+    for code_insee, type_commune, nom, candidate, population in candidates:
+        score = nom_match_score(
+            nom_recherche,
+            candidate or "",
+            population,
+            boost_population=boost_population,
+        )
+        if score > 0:
+            scored.append((score, nom, code_insee, type_commune))
+    # Tri stable, comme le chemin Python : score décroissant puis nom.
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    if limit is not None:
+        scored = scored[offset : offset + limit]
+    elif offset:
+        scored = scored[offset:]
+    if not scored:
+        return []
+
+    # Classement passé en un seul paramètre JSON : [[code, type, score], ...].
+    # (code, type) identifie la ligne (un code COMD peut être celui d'une COM).
+    ranked = json.dumps([[code, typ, score] for score, _, code, typ in scored])
+    columns = commune_json_columns(list_properties, config)
+    if "type_commune" not in columns:
+        columns.append("type_commune")
+    row_json_sql = commune_json_select_sql(
+        requested_fields,
+        geojson_geometry,
+        score_sql="json(r.value -> 2)",
+        config=config,
+    )
+    return db.execute(
+        text(f"""
+            SELECT {row_json_sql}
+            FROM json_each(:ranked) AS r
+            JOIN (
+                SELECT {", ".join(columns)} FROM communes{where}
+                  AND code_insee IN (SELECT value ->> 0 FROM json_each(:ranked))
+            ) AS c
+              ON c.code_insee = r.value ->> 0 AND c.type_commune = r.value ->> 1
+            {commune_json_join_sql(config)}
+            ORDER BY r.key
+        """),
+        {**params, "ranked": ranked},
+    ).fetchall()
 
 
 def list_commune_entities(
@@ -1127,7 +1444,10 @@ def list_commune_entities(
             region=region,
             format=format,
             geometry=geometry,
+            as_json_text=as_json_text,
         )
+        if isinstance(commune_at_point, str):
+            return commune_at_point
         if format == "geojson":
             return commune_at_point
         else:
@@ -1145,11 +1465,11 @@ def list_commune_entities(
         config,
         allow_interco_competences=interco_code is not None,
     )
-    if nom_recherche is not None:
+    sql_json = as_json_text and commune_sql_json_supported(config, requested_fields)
+    if nom_recherche is not None and not sql_json:
         for col in ("nom_recherche", "population"):
             if col not in list_properties:
                 list_properties.append(col)
-    sql_json = as_json_text and nom_recherche is None
     if (
         sql_json
         and "geometry_geojson" in list_properties
@@ -1157,55 +1477,49 @@ def list_commune_entities(
         and "centre_geojson" not in list_properties
     ):
         list_properties.append("centre_geojson")  # repli mairie → centre
-    list_properties_sql = ", ".join(list_properties)
 
-    query = f"""
-        SELECT {list_properties_sql}
-        FROM communes
-        WHERE 1=1
-    """
+    # Filtres (WHERE), communs aux requêtes ci-dessous.
+    where = " WHERE 1=1"
     params: dict = {}
     if type is not None:
         if len(type) == 1:
             if type[0] == "commune-actuelle":
-                query += config.type_filter_sql(params)
+                where += config.type_filter_sql(params)
             else:
                 params["type_commune"] = "ARM"
-                query += " AND type_commune = :type_commune"
+                where += " AND type_commune = :type_commune"
         else:
             in_type_param = ",".join(
                 [f"'{match_type_params_with_sql_dict[t]}'" for t in type]
             )
-            query += f" AND type_commune IN ({in_type_param})"
+            where += f" AND type_commune IN ({in_type_param})"
     else:
-        query += config.type_filter_sql(params)
+        where += config.type_filter_sql(params)
 
     if code_parent is not None:
         params["code_parent"] = code_parent
-        query += " AND commune_parente = :code_parent"
-    if nom_recherche is not None:
-        query += nom_search_sql_clause(params, nom_recherche)
+        where += " AND commune_parente = :code_parent"
     if code_postal:
-        query += " AND (',' || codes_postaux || ',') LIKE :code_postal_pattern"
+        where += " AND (',' || codes_postaux || ',') LIKE :code_postal_pattern"
         params["code_postal_pattern"] = f"%,{code_postal.strip()},%"
 
     if zone and all([z.strip() in ("metro", "drom", "com") for z in zone]):
         zones = [f"'{z.strip()}'" for z in zone]
-        query += f" AND zone IN ({','.join(zones)})"
+        where += f" AND zone IN ({','.join(zones)})"
 
     use_parent = config.enrich_from_parent
     if code_departement:
         params["code_departement"] = code_departement
-        query += " AND code_departement = :code_departement"
+        where += " AND code_departement = :code_departement"
 
     if region:
-        query += commune_code_region_sql(params, region, enrich_from_parent=use_parent)
+        where += commune_code_region_sql(params, region, enrich_from_parent=use_parent)
 
     if commune_codes is not None:
         if not commune_codes:
             return []
         placeholders = ", ".join(f":cc_{i}" for i in range(len(commune_codes)))
-        query += f" AND code_insee IN ({placeholders})"
+        where += f" AND code_insee IN ({placeholders})"
         for i, commune_code in enumerate(commune_codes):
             params[f"cc_{i}"] = commune_code
 
@@ -1217,39 +1531,71 @@ def list_commune_entities(
             return []
 
     if code is not None:
-        query += " AND code_insee = :code_insee"
+        where += " AND code_insee = :code_insee"
         params["code_insee"] = code
 
     if code_epci is not None:
-        query += " AND siren_interco = :code_epci"
+        where += " AND siren_interco = :code_epci"
         params["code_epci"] = code_epci
 
     if nom_recherche is not None:
-        query += " LIMIT :candidate_limit"
-        params["candidate_limit"] = NOM_SEARCH_CANDIDATE_LIMIT
-    else:
-        query += " ORDER BY code_insee"
-        if offset:
-            query += " OFFSET :offset"
-            params["offset"] = offset
-        if limit is not None:
-            query += " LIMIT :limit"
-            params["limit"] = limit
+        where_nom = where + nom_search_sql_clause(params, nom_recherche)
 
     if sql_json:
         # SQLite construit chaque objet JSON ; Python ne fait que les joindre.
-        row_json_sql = commune_json_select_sql(
-            requested_fields,
-            getattr(geometry, "value", geometry) if format == "geojson" else None,
+        geojson_geometry = (
+            getattr(geometry, "value", geometry) if format == "geojson" else None
         )
-        rows = db.execute(
-            text(f"SELECT {row_json_sql} FROM ({query}) AS c ORDER BY c.code_insee"),
-            params,
-        ).fetchall()
+        if nom_recherche is None:
+            columns = commune_json_columns(list_properties, config)
+            query = (
+                f"SELECT {', '.join(columns)} FROM communes{where} ORDER BY code_insee"
+            )
+            if limit is not None or offset:
+                # SQLite : LIMIT avant OFFSET, et OFFSET exige LIMIT (-1 = sans limite).
+                query += " LIMIT :limit OFFSET :offset"
+                params["limit"] = limit if limit is not None else -1
+                params["offset"] = offset
+            row_json_sql = commune_json_select_sql(
+                requested_fields, geojson_geometry, config=config
+            )
+            rows = db.execute(
+                text(
+                    f"SELECT {row_json_sql} FROM ({query}) AS c"
+                    f"{commune_json_join_sql(config)} ORDER BY c.code_insee"
+                ),
+                params,
+            ).fetchall()
+        else:
+            rows = commune_nom_search_json_rows(
+                db,
+                list_properties,
+                requested_fields,
+                geojson_geometry,
+                where,
+                where_nom,
+                params,
+                nom_recherche,
+                config=config,
+                boost_population=boost_population,
+                limit=limit,
+                offset=offset,
+            )
         items = ",".join(row[0] for row in rows)
         if format == "geojson":
             return '{"type":"FeatureCollection","features":[' + items + "]}"
         return "[" + items + "]"
+
+    query = f"SELECT {', '.join(list_properties)} FROM communes"
+    if nom_recherche is not None:
+        query += where_nom + " LIMIT :candidate_limit"
+        params["candidate_limit"] = NOM_SEARCH_CANDIDATE_LIMIT
+    else:
+        query += where + " ORDER BY code_insee"
+        if limit is not None or offset:
+            query += " LIMIT :limit OFFSET :offset"
+            params["limit"] = limit if limit is not None else -1
+            params["offset"] = offset
 
     results = db.execute(text(query), params).fetchall()
 

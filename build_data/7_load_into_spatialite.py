@@ -851,8 +851,8 @@ def _load_interco_geometries_from_geojson(engine, geojson_path):
             try:
                 conn.execute(
                     text("""
-                        INSERT INTO interco_geometries (siren, nom, nb_communes, geometry, geometry_geojson, bbox_geojson, centre_geojson)
-                        VALUES (:siren, :nom, :nb_communes, :geometry, :geojson, :bbox_geojson, :centre_geojson)
+                        INSERT INTO interco_geometries (siren, nom, nb_communes, geometry, geometry_geojson, bbox_geojson, centre_geojson, surface)
+                        VALUES (:siren, :nom, :nb_communes, :geometry, :geojson, :bbox_geojson, :centre_geojson, :surface)
                     """),
                     {
                         "siren": siren,
@@ -864,6 +864,9 @@ def _load_interco_geometries_from_geojson(engine, geojson_path):
                         "geojson": json.dumps(mapping(geom)),
                         "bbox_geojson": json.dumps(bbox_geojson_from_shape(geom)),
                         "centre_geojson": json.dumps(centre_geojson_from_shape(geom)),
+                        # Surface géodésique en hectares, lue telle quelle par
+                        # l'API (champ surface).
+                        "surface": compute_surface_hectares(geom),
                     },
                 )
                 loaded += 1
@@ -980,8 +983,8 @@ def _load_aom_geometries_from_geojson(engine, geojson_path):
             try:
                 conn.execute(
                     text("""
-                        INSERT INTO aom_geometries (siren, nom, nb_communes, geometry, geometry_geojson, bbox_geojson, centre_geojson)
-                        VALUES (:siren, :nom, :nb_communes, :geometry, :geojson, :bbox_geojson, :centre_geojson)
+                        INSERT INTO aom_geometries (siren, nom, nb_communes, geometry, geometry_geojson, bbox_geojson, centre_geojson, surface)
+                        VALUES (:siren, :nom, :nb_communes, :geometry, :geojson, :bbox_geojson, :centre_geojson, :surface)
                     """),
                     {
                         "siren": siren,
@@ -993,6 +996,9 @@ def _load_aom_geometries_from_geojson(engine, geojson_path):
                         "geojson": json.dumps(mapping(geom)),
                         "bbox_geojson": json.dumps(bbox_geojson_from_shape(geom)),
                         "centre_geojson": json.dumps(centre_geojson_from_shape(geom)),
+                        # Surface géodésique en hectares, lue telle quelle par
+                        # l'API (champ surface).
+                        "surface": compute_surface_hectares(geom),
                     },
                 )
                 loaded += 1
@@ -2163,10 +2169,69 @@ def migrate_admin_geometries():
         print("\n✓ Migration admin geometries terminée.")
 
 
+def migrate_surface(batch_size: int = 200):
+    """
+    Calcule la surface (hectares, géodésique) des géométries d'intercommunalités
+    et d'AOM d'une base existante, là où elle manque (bases construites avant
+    que le chargement ne la calcule). Lue telle quelle par l'API (champ surface).
+    Par lots de batch_size lignes : les GeoJSON des intercommunalités font
+    environ 1,4 Go au total.
+    """
+    print("=" * 60)
+    print(f"MIGRATE SURFACE (interco + AOM, {DB_FILE})")
+    print("=" * 60)
+    engine = create_database_connection()
+    for table in ("interco_geometries", "aom_geometries"):
+        missing_sql = (
+            f"FROM {table} WHERE surface IS NULL AND geometry_geojson IS NOT NULL"
+        )
+        with engine.connect() as conn:
+            sirens = [
+                row[0] for row in conn.execute(text(f"SELECT siren {missing_sql}"))
+            ]
+            print(f"\n  {table}: {len(sirens):,} surfaces to compute...")
+            written = 0
+            for start in range(0, len(sirens), batch_size):
+                batch = sirens[start : start + batch_size]
+                placeholders = ", ".join(f":s{i}" for i in range(len(batch)))
+                rows = conn.execute(
+                    text(
+                        f"SELECT siren, geometry_geojson FROM {table} "
+                        f"WHERE siren IN ({placeholders})"
+                    ),
+                    {f"s{i}": siren for i, siren in enumerate(batch)},
+                ).fetchall()
+                updates = []
+                for siren, geojson in rows:
+                    geometry = parse_geometry(geojson)
+                    if geometry:
+                        updates.append(
+                            {
+                                "siren": siren,
+                                "surface": compute_surface_hectares(shape(geometry)),
+                            }
+                        )
+                if updates:
+                    conn.execute(
+                        text(
+                            f"UPDATE {table} SET surface = :surface WHERE siren = :siren"
+                        ),
+                        updates,
+                    )
+                conn.commit()
+                written += len(updates)
+                print(f"    {written:,} / {len(sirens):,}", flush=True)
+            missing = conn.execute(text(f"SELECT COUNT(*) {missing_sql}")).scalar()
+        print(f"  ✓ {written:,} surfaces written, {missing:,} still missing")
+    print("\n✓ Migration surface terminée. Redémarrez l'API si elle tourne déjà.")
+
+
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "--migrate-bbox":
         migrate_bbox_only()
     elif len(sys.argv) > 1 and sys.argv[1] == "--migrate-admin-geometries":
         migrate_admin_geometries()
+    elif len(sys.argv) > 1 and sys.argv[1] == "--migrate-surface":
+        migrate_surface()
     else:
         main()

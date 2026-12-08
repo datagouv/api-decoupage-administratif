@@ -61,3 +61,32 @@ def test_list_regions(get_json, url, expected_count):
 def test_region_by_code_filter(get_json):
     body = get_json("/regions?zone=metro,drom,com&code=52")
     assert body == [{"nom": "Pays de la Loire", "code": "52"}]
+
+
+@pytest.mark.parametrize(
+    "url", ["/departements", "/regions/84/departements", "/regions?zone=metro,drom,com"]
+)
+def test_list_pages(get_json, url):
+    """offset used to fail with a 500 on /departements; a page is a slice."""
+    sep = "&" if "?" in url else "?"
+    full = get_json(url)
+    assert get_json(f"{url}{sep}limit=3&offset=2") == full[2:5]
+    assert get_json(f"{url}{sep}offset=5") == full[5:]
+
+
+@pytest.mark.parametrize("kind", ["departements", "regions"])
+def test_no_geometry_omits_contour(get_json, kind):
+    """975 (Saint-Pierre-et-Miquelon) has no geometry: contour is left out,
+    centre, bbox and surface are null."""
+    body = get_json(f"/{kind}/975?fields=contour,centre,bbox,surface")
+    assert "contour" not in body
+    assert body["centre"] is None
+    assert body["bbox"] is None
+    assert body["surface"] is None
+
+
+def test_stored_geometry_fields(get_json):
+    body = get_json("/departements/01?fields=centre,bbox,surface")
+    assert body["centre"]["type"] == "Point"
+    assert body["bbox"]["type"] == "Polygon"
+    assert body["surface"] == pytest.approx(578483.8)

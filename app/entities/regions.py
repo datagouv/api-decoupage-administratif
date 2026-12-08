@@ -22,6 +22,14 @@ from app.nom_search import (
     nom_search_sql_clause,
 )
 from app.normalize_string import normalize_string
+from app.sql_json import (
+    RANKED_SCORE_SQL,
+    geojson_column_sql,
+    json_array_text,
+    json_object_sql,
+    rank_by_nom,
+    ranked_json_rows,
+)
 
 REGION_MINIMAL_PROPERTIES = ["nom", "code_region"]
 REGION_DEFAULT_PROPERTIES = ("nom", "code_region")
@@ -38,6 +46,67 @@ REGION_API_TO_SQL = {
     "surface": "surface",
 }
 REGION_SQL_TO_API = {v: k for k, v in REGION_API_TO_SQL.items()}
+
+# Champ API → expression SQLite de sa valeur JSON (colonnes de la sous-requête
+# « c »), dans l'ordre de RegionResponseSchema. centre, bbox et surface sont
+# lus tels quels : identiques aux valeurs que calculait Shapely.
+REGION_FIELD_JSON_SQL: dict[str, str] = {
+    "nom": "c.nom",
+    "code": "c.code_region",
+    "codeChefLieu": "c.code_chef_lieu",
+    "nomEnrichi": "c.nom_enrichi",
+    "nomMajuscules": "c.nom_majuscules",
+    "surface": "c.surface",
+    "contour": geojson_column_sql("geometry_geojson"),
+    "centre": geojson_column_sql("centre_geojson"),
+    "bbox": geojson_column_sql("bbox_geojson"),
+}
+# Sans géométrie, le chemin Python ne renseignait pas contour (clé absente).
+NO_GEOMETRY_SQL = "COALESCE(json_valid(c.geometry_geojson), 0) = 0"
+
+
+def region_json_fields(fields: Optional[list[str]]) -> set[str]:
+    """Champs de la réponse : par défaut nom, code ; sinon nom, code et les
+    champs demandés."""
+    if not fields:
+        return {REGION_SQL_TO_API[col] for col in REGION_DEFAULT_PROPERTIES}
+    return {"nom", "code"} | set(fields)
+
+
+def region_json_columns(api_fields: set[str], geojson: bool = False) -> str:
+    """Colonnes de la sous-requête « c » pour ces champs."""
+    columns = ["code_region", "nom"]
+    for field in REGION_FIELD_JSON_SQL:
+        column = REGION_API_TO_SQL[field]
+        if field in api_fields and column not in columns:
+            columns.append(column)
+    if (geojson or "contour" in api_fields) and "geometry_geojson" not in columns:
+        columns.append("geometry_geojson")
+    return ", ".join(columns)
+
+
+def region_json_select_sql(
+    api_fields: set[str],
+    *,
+    score_sql: Optional[str] = None,
+    geojson: bool = False,
+) -> str:
+    """Objet région en JSON (Feature avec le contour si geojson)."""
+    pairs = [
+        (field, sql)
+        for field, sql in REGION_FIELD_JSON_SQL.items()
+        if field in api_fields
+    ]
+    if score_sql is not None:
+        # _score après nom et code (ordre du schéma).
+        pairs.insert(2, ("_score", score_sql))
+    properties_sql = json_object_sql(pairs, omit_when={"contour": NO_GEOMETRY_SQL})
+    if not geojson:
+        return properties_sql
+    return (
+        f"json_object('type', 'Feature', 'properties', {properties_sql}, "
+        f"'geometry', {geojson_column_sql('geometry_geojson')})"
+    )
 
 
 def regions_nom_recherche_available(db: Session) -> bool:
@@ -121,7 +190,12 @@ def list_region_entities(
     geometry: Optional[str] = None,
     limit: int = 100,
     offset: int = 0,
-) -> list[dict]:
+    as_json_text: bool = False,
+):
+    """
+    Liste des régions (dicts), ou, si as_json_text, le JSON de la réponse
+    construit par SQLite (str).
+    """
     nom_query = None
     if nom is not None:
         nom_query = normalize_string(nom)
@@ -130,6 +204,16 @@ def list_region_entities(
 
     list_properties, requested_fields, _ = resolve_region_field_lists(fields)
     has_nom_recherche = regions_nom_recherche_available(db)
+    if as_json_text and (nom_query is None or has_nom_recherche):
+        return list_regions_json(
+            db,
+            nom_query=nom_query,
+            zone=zone,
+            code=code,
+            fields=fields,
+            limit=limit,
+            offset=offset,
+        )
     if nom_query is not None:
         if has_nom_recherche and "nom_recherche" not in list_properties:
             list_properties.append("nom_recherche")
@@ -197,13 +281,94 @@ def list_region_entities(
     return regions
 
 
+def list_regions_json(
+    db: Session,
+    *,
+    nom_query: Optional[str],
+    zone: Optional[list[str]],
+    code: Optional[str],
+    fields: Optional[list[str]],
+    limit: int,
+    offset: int,
+) -> str:
+    """list_region_entities, JSON construit par SQLite (mêmes filtres, même
+    tri, même pagination)."""
+    params: dict = {}
+    where = " WHERE 1=1"
+    if zone and all([z.strip() in ("metro", "drom", "com") for z in zone]):
+        zones = [f"'{z.strip()}'" for z in zone]
+        where += f" AND zone IN ({','.join(zones)})"
+    if code is not None:
+        where += " AND code_region = :code_region"
+        params["code_region"] = code
+
+    api_fields = region_json_fields(fields)
+    columns = region_json_columns(api_fields)
+    if nom_query is None:
+        params["limit"] = limit
+        params["offset"] = offset
+        rows = db.execute(
+            text(
+                f"SELECT {region_json_select_sql(api_fields)} FROM "
+                f"(SELECT {columns} FROM regions{where} ORDER BY code_region "
+                "LIMIT :limit OFFSET :offset) AS c ORDER BY c.code_region"
+            ),
+            params,
+        ).fetchall()
+        return json_array_text(rows)
+
+    where_nom = where + nom_search_sql_clause(params, nom_query)
+    candidates = db.execute(
+        text(
+            f"SELECT code_region, nom_recherche FROM regions{where_nom} "
+            "LIMIT :candidate_limit"
+        ),
+        {**params, "candidate_limit": NOM_SEARCH_CANDIDATE_LIMIT},
+    ).fetchall()
+    ranked = rank_by_nom(
+        ((code, nom_recherche, None, code) for code, nom_recherche in candidates),
+        nom_query,
+        limit=limit,
+        offset=offset,
+    )
+    rows = ranked_json_rows(
+        db,
+        region_json_select_sql(api_fields, score_sql=RANKED_SCORE_SQL),
+        f"SELECT {columns} FROM regions{where}",
+        "code_region",
+        ranked,
+        params,
+    )
+    return json_array_text(rows)
+
+
 def get_region_entity_by_code(
     code: str,
     fields: Optional[list[str]],
     format: Literal["json", "geojson"],
     db: Session,
+    *,
+    as_json_text: bool = False,
 ):
+    """Région par code ; si as_json_text, JSON construit par SQLite."""
     list_properties, requested_fields, _ = resolve_region_field_lists(fields)
+    if as_json_text:
+        api_fields = region_json_fields(fields)
+        geojson = format == "geojson"
+        row = db.execute(
+            text(
+                f"SELECT {region_json_select_sql(api_fields, geojson=geojson)} "
+                f"FROM (SELECT {region_json_columns(api_fields, geojson)} "
+                "FROM regions WHERE code_region = :code LIMIT 1) AS c"
+            ),
+            {"code": code},
+        ).fetchone()
+        if not row:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Région avec le code {code} non trouvée",
+            )
+        return row[0]
     query_columns = list(list_properties)
     if format == "geojson" and "geometry_geojson" not in query_columns:
         query_columns.append("geometry_geojson")
