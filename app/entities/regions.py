@@ -5,22 +5,13 @@ Endpoints et logique métier pour les régions.
 from __future__ import annotations
 
 from enum import Enum
-from typing import List, Literal, Optional
+from typing import Literal, Optional
 
 from fastapi import HTTPException, Query
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.entities.geometry import (
-    GEOMETRY_RESPONSE_FIELDS,
-    apply_geometry_response_fields,
-    parse_geometry,
-)
-from app.nom_search import (
-    NOM_SEARCH_CANDIDATE_LIMIT,
-    nom_match_score,
-    nom_search_sql_clause,
-)
+from app.nom_search import NOM_SEARCH_CANDIDATE_LIMIT, nom_search_sql_clause
 from app.normalize_string import normalize_string
 from app.sql_json import (
     RANKED_SCORE_SQL,
@@ -31,7 +22,6 @@ from app.sql_json import (
     ranked_json_rows,
 )
 
-REGION_MINIMAL_PROPERTIES = ["nom", "code_region"]
 REGION_DEFAULT_PROPERTIES = ("nom", "code_region")
 
 REGION_API_TO_SQL = {
@@ -49,7 +39,7 @@ REGION_SQL_TO_API = {v: k for k, v in REGION_API_TO_SQL.items()}
 
 # Champ API → expression SQLite de sa valeur JSON (colonnes de la sous-requête
 # « c »), dans l'ordre de RegionResponseSchema. centre, bbox et surface sont
-# lus tels quels : identiques aux valeurs que calculait Shapely.
+# lus tels quels (calculés au chargement).
 REGION_FIELD_JSON_SQL: dict[str, str] = {
     "nom": "c.nom",
     "code": "c.code_region",
@@ -61,7 +51,7 @@ REGION_FIELD_JSON_SQL: dict[str, str] = {
     "centre": geojson_column_sql("centre_geojson"),
     "bbox": geojson_column_sql("bbox_geojson"),
 }
-# Sans géométrie, le chemin Python ne renseignait pas contour (clé absente).
+# Sans géométrie, contour est absent de la réponse.
 NO_GEOMETRY_SQL = "COALESCE(json_valid(c.geometry_geojson), 0) = 0"
 
 
@@ -109,66 +99,14 @@ def region_json_select_sql(
     )
 
 
-def regions_nom_recherche_available(db: Session) -> bool:
-    try:
-        db.execute(text("SELECT nom_recherche FROM regions LIMIT 1"))
-        return True
-    except Exception:
-        return False
-
-
-def resolve_region_field_lists(fields: Optional[list[str]]):
-    if fields:
-        requested_fields = fields
-        for field in requested_fields:
-            if field not in REGION_API_TO_SQL:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Le champ '{field}' n'est pas reconnu pour les régions.",
-                )
-    else:
-        requested_fields = []
-
-    if not fields:
-        return list(REGION_DEFAULT_PROPERTIES), [], False
-
-    list_properties = REGION_MINIMAL_PROPERTIES.copy()
-    for field in requested_fields:
-        sql_col = REGION_API_TO_SQL[field]
-        if sql_col not in list_properties:
-            list_properties.append(sql_col)
-    if (
-        any(field in requested_fields for field in GEOMETRY_RESPONSE_FIELDS)
-        and "geometry_geojson" not in list_properties
-    ):
-        list_properties.append("geometry_geojson")
-    return list_properties, requested_fields, True
-
-
-def build_region_properties(
-    row,
-    list_properties: List[str],
-    requested_fields: List[str],
-    fields: Optional[list[str]],
-) -> dict:
-    properties = {}
-    for i, column_name in enumerate(list_properties):
-        if column_name in ("geometry_geojson", "nom_recherche"):
-            continue
-        api_field = REGION_SQL_TO_API.get(column_name)
-        if not api_field:
-            continue
-        properties[api_field] = row[i]
-
-    geom_raw = None
-    if "geometry_geojson" in list_properties:
-        geom_raw = row[list_properties.index("geometry_geojson")]
-    apply_geometry_response_fields(properties, geom_raw, requested_fields)
-
-    if fields:
-        allowed = {"nom", "code"} | set(requested_fields)
-        properties = {k: v for k, v in properties.items() if k in allowed}
-    return properties
+def validate_region_fields(fields: Optional[list[str]]) -> None:
+    """400 si un champ demandé n'existe pas pour les régions."""
+    for field in fields or []:
+        if field not in REGION_API_TO_SQL:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Le champ '{field}' n'est pas reconnu pour les régions.",
+            )
 
 
 def region_exists(db: Session, code: str) -> bool:
@@ -190,109 +128,18 @@ def list_region_entities(
     geometry: Optional[str] = None,
     limit: int = 100,
     offset: int = 0,
-    as_json_text: bool = False,
-):
+) -> str:
     """
-    Liste des régions (dicts), ou, si as_json_text, le JSON de la réponse
-    construit par SQLite (str).
+    Liste des régions : JSON de la réponse, construit par SQLite. Tri par
+    code ; recherche par nom : par score décroissant puis code, avec _score.
     """
     nom_query = None
     if nom is not None:
         nom_query = normalize_string(nom)
         if not nom_query:
-            return []
+            return "[]"
+    validate_region_fields(fields)
 
-    list_properties, requested_fields, _ = resolve_region_field_lists(fields)
-    has_nom_recherche = regions_nom_recherche_available(db)
-    if as_json_text and (nom_query is None or has_nom_recherche):
-        return list_regions_json(
-            db,
-            nom_query=nom_query,
-            zone=zone,
-            code=code,
-            fields=fields,
-            limit=limit,
-            offset=offset,
-        )
-    if nom_query is not None:
-        if has_nom_recherche and "nom_recherche" not in list_properties:
-            list_properties.append("nom_recherche")
-
-    list_properties_sql = ", ".join(list_properties)
-    query = f"SELECT {list_properties_sql} FROM regions WHERE 1=1"
-    params: dict = {}
-
-    if nom_query is not None and has_nom_recherche:
-        query += nom_search_sql_clause(params, nom_query)
-
-    if zone and all([z.strip() in ("metro", "drom", "com") for z in zone]):
-        zones = [f"'{z.strip()}'" for z in zone]
-        query += f" AND zone IN ({','.join(zones)})"
-
-    if code is not None:
-        query += " AND code_region = :code_region"
-        params["code_region"] = code
-
-    if nom_query is not None:
-        if has_nom_recherche:
-            query += " LIMIT :candidate_limit"
-            params["candidate_limit"] = NOM_SEARCH_CANDIDATE_LIMIT
-        else:
-            query += " ORDER BY nom"
-    else:
-        query += " ORDER BY code_region LIMIT :limit OFFSET :offset"
-        params["limit"] = limit
-        params["offset"] = offset
-
-    results = db.execute(text(query), params).fetchall()
-
-    nom_idx = (
-        list_properties.index("nom_recherche")
-        if has_nom_recherche and "nom_recherche" in list_properties
-        else None
-    )
-    nom_label_idx = list_properties.index("nom")
-
-    scored_rows: list[tuple[float, tuple]] = []
-    for row in results:
-        match_score = 0.0
-        if nom_query is not None:
-            candidate = (
-                row[nom_idx]
-                if nom_idx is not None
-                else normalize_string(row[nom_label_idx] or "")
-            )
-            match_score = nom_match_score(nom_query, candidate or "")
-            if match_score <= 0:
-                continue
-        scored_rows.append((match_score, row))
-
-    if nom_query is not None:
-        code_idx = list_properties.index("code_region")
-        scored_rows.sort(key=lambda item: (-item[0], item[1][code_idx]))
-        scored_rows = scored_rows[offset : offset + limit]
-
-    regions = []
-    for match_score, row in scored_rows:
-        props = build_region_properties(row, list_properties, requested_fields, fields)
-        if nom_query is not None:
-            props["_score"] = match_score
-        regions.append(props)
-    return regions
-
-
-def list_regions_json(
-    db: Session,
-    *,
-    nom_query: Optional[str],
-    zone: Optional[list[str]],
-    code: Optional[str],
-    fields: Optional[list[str]],
-    limit: int,
-    offset: int,
-) -> str:
-    """list_region_entities, JSON construit par SQLite (mêmes filtres, même
-    tri, même pagination)."""
     params: dict = {}
     where = " WHERE 1=1"
     if zone and all([z.strip() in ("metro", "drom", "com") for z in zone]):
@@ -347,58 +194,26 @@ def get_region_entity_by_code(
     fields: Optional[list[str]],
     format: Literal["json", "geojson"],
     db: Session,
-    *,
-    as_json_text: bool = False,
-):
-    """Région par code ; si as_json_text, JSON construit par SQLite."""
-    list_properties, requested_fields, _ = resolve_region_field_lists(fields)
-    if as_json_text:
-        api_fields = region_json_fields(fields)
-        geojson = format == "geojson"
-        row = db.execute(
-            text(
-                f"SELECT {region_json_select_sql(api_fields, geojson=geojson)} "
-                f"FROM (SELECT {region_json_columns(api_fields, geojson)} "
-                "FROM regions WHERE code_region = :code LIMIT 1) AS c"
-            ),
-            {"code": code},
-        ).fetchone()
-        if not row:
-            raise HTTPException(
-                status_code=404,
-                detail=f"Région avec le code {code} non trouvée",
-            )
-        return row[0]
-    query_columns = list(list_properties)
-    if format == "geojson" and "geometry_geojson" not in query_columns:
-        query_columns.append("geometry_geojson")
-
-    list_properties_sql = ", ".join(query_columns)
-    result = db.execute(
-        text(f"SELECT {list_properties_sql} FROM regions WHERE code_region = :code"),
+) -> str:
+    """Région par code : JSON (objet, ou Feature avec le contour si geojson)
+    construit par SQLite."""
+    validate_region_fields(fields)
+    api_fields = region_json_fields(fields)
+    geojson = format == "geojson"
+    row = db.execute(
+        text(
+            f"SELECT {region_json_select_sql(api_fields, geojson=geojson)} "
+            f"FROM (SELECT {region_json_columns(api_fields, geojson)} "
+            "FROM regions WHERE code_region = :code LIMIT 1) AS c"
+        ),
         {"code": code},
     ).fetchone()
-
-    if not result:
+    if not row:
         raise HTTPException(
             status_code=404,
             detail=f"Région avec le code {code} non trouvée",
         )
-
-    row_by_column = {col: result[i] for i, col in enumerate(query_columns)}
-    row = tuple(row_by_column[col] for col in list_properties)
-    geom_raw = row_by_column.get("geometry_geojson")
-    properties = build_region_properties(row, list_properties, requested_fields, fields)
-
-    if format == "geojson":
-        geometry = parse_geometry(geom_raw) if geom_raw else None
-        return {
-            "type": "Feature",
-            "properties": properties,
-            "geometry": geometry,
-        }
-
-    return properties
+    return row[0]
 
 
 class Format(str, Enum):

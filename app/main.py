@@ -122,12 +122,10 @@ if SQLALCHEMY_MONITOR_GLOBAL:
     )
 
 
-def json_text_response(content):
-    """JSON déjà construit par SQLite (str) : renvoyé tel quel, sans validation
-    Pydantic. Sinon (liste Python), FastAPI le sérialise avec response_model."""
-    if isinstance(content, str):
-        return Response(content=content, media_type="application/json")
-    return content
+def json_text_response(content: str) -> Response:
+    """JSON déjà construit par SQLite : renvoyé tel quel, sans validation
+    Pydantic (response_model ne sert qu'à la documentation OpenAPI)."""
+    return Response(content=content, media_type="application/json")
 
 
 @app.middleware("http")
@@ -240,7 +238,6 @@ async def get_commune_by_code(
             db,
             COMMUNES_CONFIG,
             allow_aom=True,
-            as_json_text=True,
         )
         return json_text_response(content)
     except HTTPException:
@@ -313,15 +310,8 @@ async def list_communes(
             format=format,
             geometry=geometry,
             type=type,
-            as_json_text=True,
         )
-        if isinstance(content, str):
-            # JSON déjà construit par SQLite : pas de validation Pydantic.
-            return Response(content=content, media_type="application/json")
-        if format is not None and format == "geojson":
-            return {"type": "FeatureCollection", "features": content}
-        else:
-            return content
+        return json_text_response(content)
     except HTTPException:
         raise
     except Exception as e:
@@ -369,7 +359,6 @@ async def get_commune_associee_deleguee_by_code(
             geometry,
             db,
             COMMUNES_ASSOCIEES_CONFIG,
-            as_json_text=True,
         )
         return json_text_response(content)
     except HTTPException:
@@ -428,7 +417,6 @@ async def list_communes_associees_deleguees(
             boost=boost,
             limit=limit,
             offset=offset,
-            as_json_text=True,
         )
         return json_text_response(content)
     except HTTPException:
@@ -474,7 +462,6 @@ async def list_departements(
             geometry=geometry,
             limit=limit,
             offset=offset,
-            as_json_text=True,
         )
         return json_text_response(content)
     except HTTPException:
@@ -525,7 +512,6 @@ async def list_departement_communes(
             boost=boost,
             limit=limit,
             offset=offset,
-            as_json_text=True,
         )
         return json_text_response(content)
     except HTTPException:
@@ -563,9 +549,7 @@ async def get_departement_by_code(
     Par défaut : **nom**, **code**, **codeRegion**.
     """
     try:
-        content = get_departement_entity_by_code(
-            code, fields, format, db, as_json_text=True
-        )
+        content = get_departement_entity_by_code(code, fields, format, db)
         return json_text_response(content)
     except HTTPException:
         raise
@@ -608,7 +592,6 @@ async def list_regions(
             geometry=geometry,
             limit=limit,
             offset=offset,
-            as_json_text=True,
         )
         return json_text_response(content)
     except HTTPException:
@@ -648,7 +631,6 @@ async def list_region_departements(
             fields=fields,
             limit=limit,
             offset=offset,
-            as_json_text=True,
         )
         return json_text_response(content)
     except HTTPException:
@@ -700,7 +682,6 @@ async def list_region_communes(
             boost=boost,
             limit=limit,
             offset=offset,
-            as_json_text=True,
         )
         return json_text_response(content)
     except HTTPException:
@@ -738,7 +719,7 @@ async def get_region_by_code(
     Par défaut : **nom**, **code**.
     """
     try:
-        content = get_region_entity_by_code(code, fields, format, db, as_json_text=True)
+        content = get_region_entity_by_code(code, fields, format, db)
         return json_text_response(content)
     except HTTPException:
         raise
@@ -786,13 +767,8 @@ async def list_epcis(
             geometry=geometry,
             limit=limit,
             offset=offset,
-            as_json_text=True,
         )
-        if isinstance(content, str):
-            return json_text_response(content)
-        if format == "geojson":
-            return {"type": "FeatureCollection", "features": content}
-        return content
+        return json_text_response(content)
     except HTTPException:
         raise
     except Exception as e:
@@ -837,7 +813,6 @@ async def list_epci_communes(
             boost=boost,
             limit=limit,
             offset=offset,
-            as_json_text=True,
         )
         return json_text_response(content)
     except HTTPException:
@@ -883,9 +858,7 @@ async def get_epci_by_code(
     Par défaut : **nom**, **code**, **codesDepartements**, **codesRegions**, **population**.
     """
     try:
-        content = get_epci_entity_by_code(
-            code, fields, format, db, geometry, as_json_text=True
-        )
+        content = get_epci_entity_by_code(code, fields, format, db, geometry)
         return json_text_response(content)
     except HTTPException:
         raise
@@ -926,7 +899,6 @@ async def list_intercommunalites(
             code_region=codeRegion,
             limit=limit,
             offset=offset,
-            as_json_text=True,
         )
         return json_text_response(content)
     except HTTPException:
@@ -973,7 +945,6 @@ async def list_groupement_communes(
             boost=boost,
             limit=limit,
             offset=offset,
-            as_json_text=True,
         )
         return json_text_response(content)
     except HTTPException:
@@ -1023,7 +994,6 @@ async def get_intercommunalite_by_code(
             format,
             db=db,
             geometry=geometry,
-            as_json_text=True,
         )
         return json_text_response(content)
     except HTTPException:
@@ -1062,7 +1032,6 @@ async def list_aom(
             geometry=geometry,
             limit=limit,
             offset=offset,
-            as_json_text=True,
         )
         return json_text_response(content)
     except HTTPException:
@@ -1111,7 +1080,6 @@ async def list_aom_communes(
             boost=boost,
             limit=limit,
             offset=offset,
-            as_json_text=True,
         )
         return json_text_response(content)
     except HTTPException:
@@ -1148,7 +1116,7 @@ async def get_aom_by_code(
     Par défaut : **nom**, **code**, **nbCommunes**, **codesDepartements**, **codesRegions**.
     """
     try:
-        content = get_aom_entity_by_code(code, fields, format, db, as_json_text=True)
+        content = get_aom_entity_by_code(code, fields, format, db)
         return json_text_response(content)
     except HTTPException:
         raise
