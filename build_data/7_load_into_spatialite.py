@@ -1623,6 +1623,17 @@ def create_indexes(engine):
         """)
         )
 
+        # Clé de jointure de la vue interco (m.nn_siren = g.siren) et des
+        # recherches par code (WHERE siren = :code, ranked_json_rows) : sans
+        # cet index, SQLite parcourt toute la table à chaque recherche.
+        print("  Creating index on interco_metadata.nn_siren...")
+        conn.execute(
+            text("""
+            CREATE INDEX IF NOT EXISTS idx_interco_metadata_nn_siren
+            ON interco_metadata(nn_siren)
+        """)
+        )
+
         print("  Creating index on aom_metadata.siren...")
         conn.execute(
             text("""
