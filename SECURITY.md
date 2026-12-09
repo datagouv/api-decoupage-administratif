@@ -19,7 +19,7 @@ scanner was run, and the Docker image was not built.
 | 2 | One slow request blocks all the others | 1: denial of service | Mostly handled: `def` endpoints, 4 workers, query timeout (uncommitted) |
 | 3 | No concurrency settings in the deployment | 1: denial of service | Handled (uncommitted): 4 workers, `--limit-concurrency`, nginx with cache, rate and connection limits per IP |
 | 4 | Internal errors are sent to clients | 2: information leak | Handled (uncommitted): generic message + reference to clients, details in the log |
-| 5 | Debug options exist in production code | 2: information leak | Open |
+| 5 | Debug options exist in production code | 2: information leak | Handled (uncommitted): warned at startup, clear error when unavailable, configurable profile path |
 | 6 | SQL built by concatenating strings | 3: SQL | Open (no injection found) |
 | 7 | Little validation of input sizes | 3: input | Partly handled: `nom=` must contain a letter |
 | 8 | Dependencies aren't pinned | 4: supply chain | Handled (uncommitted): lock files with exact versions and hashes, `--require-hashes` in the Dockerfile |
@@ -262,6 +262,28 @@ endpoint) and `/health` no longer send the exception's text.
 - **The risk:** both are off by default, but they're controlled by environment
   variables, and `config.env` shows they get toggled. Turned on by mistake in
   production, they leak data into logs and cost performance.
+
+**Handled (uncommitted):** the options stay (they're useful in development),
+but can no longer be on unnoticed.
+- **Warned at startup:** each option turned on logs a warning in every worker,
+  saying what it does and that it isn't for production, e.g. `Option de
+  diagnostic SQLALCHEMY_MONITOR_EACH activée : chaque requête SQL et ses
+  paramètres, dans le journal. Ralentit l'API ; à ne pas utiliser en
+  production.` A normal run logs none.
+- **Clear error:** `SQLALCHEMY_MONITOR_GLOBAL` in the API image (where the
+  monitor isn't installed) crashed with a bare `ModuleNotFoundError`; it now
+  stops with a `RuntimeError` explaining why.
+- **Profile path:** `PROFILING_FILE` (default `/tmp/output.pstats`, which is in
+  memory in compose) instead of a fixed path.
+- **Correction about `config.env`:** its names are lowercase (`profiling`,
+  `sqlalchemy_monitor`), while the code reads `PROFILING` and
+  `SQLALCHEMY_MONITOR_GLOBAL`. Environment variables are case-sensitive on
+  Linux and nothing loads that file, so it doesn't actually turn anything on.
+- **Checked:** unit tests (`tests/test_debug_options.py`); a local server with
+  `PROFILING` and `SQLALCHEMY_MONITOR_EACH` on (both warnings, SQL logged,
+  profile written to `PROFILING_FILE`); the API image with
+  `SQLALCHEMY_MONITOR_GLOBAL` on (exit 1 with the message); test suite through
+  compose: 715 passed.
 
 ## Priority 3: SQL and input
 

@@ -320,9 +320,13 @@ Variables d’environnement :
 | `WEB_CONCURRENCY` | 1 (4 dans le `Dockerfile`) | Nombre de processus uvicorn |
 | `UVICORN_LIMIT_CONCURRENCY` | aucune (100 dans le `Dockerfile`) | Par processus : au-delà, 503 immédiat |
 | `SQLITE_QUERY_TIMEOUT` | 60 | Durée maximale d’une requête SQL en secondes (0 : sans limite) ; au-delà, 503 |
-| `PROFILING` | false | Profilage cProfile écrit dans `/tmp/output.pstats` |
+| `PROFILING` | false | Profilage cProfile, écrit à l’arrêt dans `PROFILING_FILE` |
+| `PROFILING_FILE` | `/tmp/output.pstats` | Fichier du profil (`PROFILING`) |
 | `SQLALCHEMY_MONITOR_GLOBAL` | false | Statistiques SQL par requête (nécessite `requirements.txt`) |
 | `SQLALCHEMY_MONITOR_EACH` | false | Journalise chaque requête SQL |
+
+Les trois options de diagnostic (`PROFILING`, `SQLALCHEMY_MONITOR_*`) ne sont pas faites pour la production :
+chacune activée est signalée par un avertissement au démarrage (voir `SECURITY.md`, point 5).
 
 Fonctionnement :
 - Les endpoints sont synchrones (`def`) : FastAPI les exécute dans son pool de
