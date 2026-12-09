@@ -276,6 +276,13 @@ nginx/warm_cache.sh                            # préchauffe les grosses répons
 
 Chaque réponse porte un en-tête `X-Cache-Status` (`HIT`, `MISS`…).
 
+Sécurité des conteneurs (voir `SECURITY.md`, point 11) : l’API tourne avec un
+utilisateur sans privilèges (UID 10001) ; dans compose, les deux conteneurs
+ont un système de fichiers en lecture seule, `no-new-privileges` et aucune
+capability Linux (nginx garde `CHOWN`, `SETGID`, `SETUID` pour lancer ses
+workers). Les images de base sont épinglées par digest : pour en changer,
+`docker buildx imagetools inspect <image>` donne le nouveau digest.
+
 ---
 
 ## 🔄 Mise à jour des données

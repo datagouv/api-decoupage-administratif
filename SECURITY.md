@@ -25,7 +25,7 @@ scanner was run, and the Docker image was not built.
 | 8 | Dependencies aren't pinned | 4: supply chain | Handled (uncommitted): lock files with exact versions and hashes, `--require-hashes` in the Dockerfile |
 | 9 | No vulnerability scanning | 4: supply chain | Handled (uncommitted): `security_scan.sh` (pip-audit + osv-scanner, locks and image), pre-commit hooks, weekly GitHub Actions job |
 | 10 | The runtime image doesn't match the code | 4: supply chain | Handled (uncommitted): monitor imported only when enabled; compose uses the main `Dockerfile` |
-| 11 | The container runs with too many privileges and too much trust | 5: container | Partly handled: no download or `curl` in the API image; nginx pinned to `1.30.8-alpine` (uncommitted); API runs as root on a floating base image |
+| 11 | The container runs with too many privileges and too much trust | 5: container | Handled (uncommitted): non-root API, base images pinned by digest, read-only containers without capabilities in compose |
 | 12 | Exposure settings are left at their defaults | 5: container | Partly handled (uncommitted): proxy headers trusted from nginx only; CORS `*` (API and nginx) and HEAD support, as in the legacy API (`HEAD-PREFLY.md`) |
 
 Suggested order: 1–3, then 4, then 8–10, then 11, then 6, 7 and 12.
@@ -384,7 +384,14 @@ then osv-scanner on the API's Docker image.
 
 ### 11. The container runs with too many privileges and too much trust
 
-- **Root:** there's no `USER` line in the Dockerfile, so the API runs as root.
+- **Root (fixed, uncommitted):** there was no `USER` line in the Dockerfile,
+  so the API ran as root. The `api` stage now creates a system user `apigeo`
+  with a fixed numeric UID/GID, 10001 (so `runAsNonRoot` can be checked under
+  Kubernetes), and runs as `USER 10001:10001`. Code and packages stay owned by
+  root, so the API can't modify them; it reads the database (mode 644) and
+  only writes to `/tmp` (`PROFILING`). The full image (`FROM api`) inherits
+  the user. The `build-data` and `sqlite-mmap` build stages still run as root:
+  they never run exposed.
 - **Unchecked download (fixed, uncommitted):** the database was downloaded
   during the build with `curl` and no checksum check, from a URL that no longer
   works. The `Dockerfile` now builds it in a first stage by running the
@@ -393,8 +400,28 @@ then osv-scanner on the API's Docker image.
   checks, but only in the build stage.
 - **Leftover tool (fixed, uncommitted):** `curl` is no longer installed in the
   API image.
-- **Floating base image:** `python:3.13-slim-trixie` is a tag, not a fixed
-  digest, so it can change between builds.
+- **Floating base image (fixed, uncommitted):** `python:3.13-slim-trixie` was a
+  tag, which can change between builds. It's now pinned by its multi-platform
+  index digest (`ARG PYTHON_IMAGE=…@sha256:168d3a…`), and nginx too
+  (`nginx:1.30.8-alpine@sha256:8eb04f…`). Debian security updates still reach
+  the images through `apt-get upgrade`. Moving to a newer base image is a
+  deliberate change: take the new digest with
+  `docker buildx imagetools inspect <image>` (Dependabot could propose these
+  updates; it isn't configured).
+- **Container privileges in compose (added, uncommitted):**
+  - **API:** read-only root filesystem, `/tmp` in memory, **all Linux
+    capabilities dropped**, `no-new-privileges`. Checked in the container:
+    UID 10001, `CapEff 0`, `NoNewPrivs 1`, `/app` not writable.
+  - **nginx:** read-only root filesystem except the generated configuration,
+    `/run` and `/tmp` (in memory) and the cache volume; capabilities reduced
+    to `CHOWN`, `SETGID` and `SETUID`, needed by its root master process to
+    start the workers as `nginx`; `no-new-privileges`. Checked: master
+    `CapEff 0xc1`, workers UID 101 with no capabilities; cache, gzip and
+    preflights work, also on a fresh cache volume.
+  - Test suite through the hardened stack: 713 passed, no permission errors.
+  - These settings are in `docker-compose.yml`: another deployment
+    (Kubernetes, `docker run`) must set its own equivalents (`--read-only`,
+    `--cap-drop ALL`, `--security-opt no-new-privileges`).
 - **Rebuilt SQLite (uncommitted, deliberate trade-off):** the images install a
   `libsqlite3-0` rebuilt from Debian's own source with a higher
   `SQLITE_MAX_MMAP_SIZE` (`build_sqlite_mmap.sh`), held with `apt-mark hold`.
