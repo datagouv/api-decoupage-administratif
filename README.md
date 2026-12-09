@@ -181,6 +181,9 @@ python3 build_data/7_load_into_spatialite.py
 
 # Migration bbox seule (base existante)
 python3 build_data/7_load_into_spatialite.py --migrate-bbox
+
+# Tables de la recherche par nom seules (base existante, quelques secondes)
+python3 build_data/7_load_into_spatialite.py --migrate-nom-index
 ```
 
 ### Accès direct à la base

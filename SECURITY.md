@@ -319,9 +319,11 @@ in separate lines, 4 copies).
   and `json_code_list_sql` (exact code in the JSON list). A value with a
   comma (or a quote for JSON lists) matches nothing. Same speed as `LIKE`
   (measured: 9.7 vs 10.9 ms, 9.1 vs 9.3 ms).
-- **Name search:** normalization already removes `%`, `_` and `\`.
-  `like_contains` checks it and raises `ValueError` otherwise, instead of
-  escaping: `LIKE … ESCAPE` measured up to +44% on the name search.
+- **Name search:** no `LIKE` any more. The search uses word tables, and the
+  query is a bound parameter split in SQL (`app/nom_search.py`,
+  `SCORING_LEGACY.md`); `nom` is ignored with `lat`/`lon`. Until then,
+  `like_contains` refused `%`, `_` and `\` instead of escaping them
+  (`LIKE … ESCAPE` measured up to +44% on the name search); it is removed.
 - **Guard test, `tests/test_sql_guard.py`:** reads `/openapi.json`, so it
   covers every route and text parameter, including future ones. Hostile
   values (quotes, `--`, `;`, `\`, `%`, `_`) must never give a 500, and `%`/`_`

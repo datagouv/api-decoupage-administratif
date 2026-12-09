@@ -121,11 +121,21 @@ Charge tout dans `data/apigeo.db` (chemin modifiable avec `DB_FILE`), une base
   `GEOMETRY_COLUMNS`) : lire surface/centre/bbox ne parcourt pas le contour
 - Vues : `communes`, `departements`, `regions`, `interco`, `aom`
 - Index (codes, `nom_recherche`, bbox)
+- Tables de la recherche par nom (`nom=`), en SQL après les vues
+  (`build_data/sql/char_fold.sql` puis `build_data/sql/nom_index.sql`) :
+  `char_fold`, `nom_postings`, `nom_idf`, `nom_norm`, un index par liste de
+  l’API (communes, communes associées/déléguées, départements, régions, EPCI,
+  groupements, AOM). Environ 9 Mo. Elles ne lisent que les noms (et la
+  population pour `boost=population`) : `--migrate-nom-index` les reconstruit
+  seules, en quelques secondes. SQLite doit avoir ses fonctions
+  mathématiques (`ln`, `sqrt` : Debian, image de l’API). Voir
+  [SCORING_LEGACY.md](SCORING_LEGACY.md).
 
 ```bash
 # Migrations partielles (sans rechargement complet)
 python3 build_data/7_load_into_spatialite.py --migrate-bbox
 python3 build_data/7_load_into_spatialite.py --migrate-admin-geometries
+python3 build_data/7_load_into_spatialite.py --migrate-nom-index
 ```
 
 > ⚠️ Cette étape demande beaucoup de mémoire : elle a été tuée par manque de
@@ -384,7 +394,11 @@ Fonctionnement :
   - au plus **50** résultats sans `limit` ;
   - requête sans lettre une fois normalisée (`nom=123`, `nom=--`) : **400** ;
   - 1 ou 2 lettres : **nom exact** seulement (Y, Eu, Oz…) ;
-  - 3 lettres ou plus : recherche partielle, classée par `_score`.
+  - 3 lettres ou plus : noms dont un mot commence par chaque mot de la
+    requête, classés comme l’API historique (TF-IDF de lunr, `_score`
+    identique), nom exact en tête quelle que soit la casse ;
+  - `boost=population` (communes, EPCI) : score × (1 + population / 100000) ;
+  - avec `lat` et `lon` : `nom` est ignoré (la commune au point).
 
 ---
 
