@@ -7,8 +7,6 @@ fragments écrits dans le code sont collés.
 
 from typing import Iterable
 
-LIKE_WILDCARDS = ("%", "_", "\\")
-
 
 def sql_in(column: str, values: Iterable[object], params: dict, prefix: str) -> str:
     """« AND column IN (:prefix_0, …) », chaque valeur en paramètre lié.
@@ -23,20 +21,6 @@ def sql_in(column: str, values: Iterable[object], params: dict, prefix: str) -> 
     if not names:
         return " AND 0"
     return f" AND {column} IN ({', '.join(names)})"
-
-
-def like_contains(value: str) -> str:
-    """Motif LIKE « contient value » pour « LIKE :param ».
-
-    value doit être sans joker : la normalisation de la recherche par nom
-    retire déjà %, _ et \\. Plutôt qu'échapper (ESCAPE, jusqu'à +40 % sur la
-    recherche par nom), cette fonction le vérifie : une valeur avec un joker
-    est une erreur dans le code (ValueError), pas un motif silencieusement
-    trop large.
-    """
-    if any(char in value for char in LIKE_WILDCARDS):
-        raise ValueError(f"Joker LIKE dans une valeur normalisée : {value!r}")
-    return f"%{value}%"
 
 
 def code_postal_sql(params: dict, code_postal: str) -> str:

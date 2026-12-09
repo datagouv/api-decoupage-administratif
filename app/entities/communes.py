@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Callable, List, Literal, Optional, Type
@@ -14,11 +13,11 @@ from sqlalchemy.orm import Session
 from app.entities.geometry import resolve_lat_lon_point
 from app.input_limits import CODE_MAX_LENGTH, LIST_MAX_VALUES, NOM_MAX_LENGTH
 from app.nom_search import (
-    NOM_SEARCH_CANDIDATE_LIMIT,
-    nom_match_score,
+    NOM_SCORE_SQL,
     nom_search_limit,
-    nom_search_sql_clause,
+    nom_search_rows,
     normalize_nom_query,
+    parse_boost,
 )
 from app.sql_json import (
     EMPTY_FEATURE_COLLECTION,
@@ -28,7 +27,7 @@ from app.sql_json import (
     geojson_column_sql,
     json_object_sql,
 )
-from app.sql_params import code_postal_sql, like_contains, sql_in
+from app.sql_params import code_postal_sql, sql_in
 
 match_type_params_with_sql_dict = {
     "arrondissement-municipal": "ARM",
@@ -58,7 +57,6 @@ def locate_commune_row_spatialite(
     lat: float,
     config: "CommunesEndpointConfig",
     *,
-    nom_recherche: Optional[str] = None,
     code_postal: Optional[str] = None,
     code_departement: Optional[str] = None,
     region: Optional[str] = None,
@@ -74,9 +72,6 @@ def locate_commune_row_spatialite(
     """
     params: dict = {"lon": lon, "lat": lat}
     filters = config.type_filter_sql(params)
-    if nom_recherche is not None:
-        filters += " AND nom_recherche LIKE :nom_recherche"
-        params["nom_recherche"] = like_contains(nom_recherche)
     if code_postal:
         filters += code_postal_sql(params, code_postal)
     if code_departement:
@@ -175,7 +170,6 @@ def locate_commune_at_point(
     fields: Optional[list[CommuneFieldType]],
     config: "CommunesEndpointConfig",
     *,
-    nom_recherche: Optional[str] = None,
     code_postal: Optional[str] = None,
     code_departement: Optional[str] = None,
     region: Optional[str] = None,
@@ -207,7 +201,6 @@ def locate_commune_at_point(
         lon,
         lat,
         config,
-        nom_recherche=nom_recherche,
         code_postal=code_postal,
         code_departement=code_departement,
         region=region,
@@ -817,74 +810,42 @@ def commune_nom_search_json_rows(
     requested_fields: List[Any],
     geojson_geometry: Optional[str],
     where: str,
-    where_nom: str,
     params: dict,
-    nom_recherche: str,
+    nom: str,
+    nom_query: str,
     *,
     config: "CommunesEndpointConfig",
     boost_population: bool,
-    limit: Optional[int],
+    limit: int,
     offset: int,
 ) -> list:
     """
-    Recherche par nom, JSON construit par SQLite. Python ne fait que le score
-    (nom_match_score), le tri et la pagination, sur des colonnes légères ;
-    SQLite construit ensuite les objets des seules communes retenues, avec
-    _score, dans l'ordre du classement (score décroissant puis nom).
+    Recherche par nom (nom_search_rows) : objets JSON construits par SQLite,
+    avec _score, dans l'ordre du classement.
     """
-    candidates = db.execute(
-        text(
-            "SELECT code_insee, type_commune, nom, nom_recherche, population "
-            f"FROM communes{where_nom} LIMIT :candidate_limit"
+    return nom_search_rows(
+        db,
+        collection=(
+            "communes" if config.label == "commune" else "communes_associees_deleguees"
         ),
-        {**params, "candidate_limit": NOM_SEARCH_CANDIDATE_LIMIT},
-    ).fetchall()
-
-    scored = []
-    for code_insee, type_commune, nom, candidate, population in candidates:
-        score = nom_match_score(
-            nom_recherche,
-            candidate or "",
-            population,
-            boost_population=boost_population,
-        )
-        if score > 0:
-            scored.append((score, nom, code_insee, type_commune))
-    # Tri stable : score décroissant puis nom.
-    scored.sort(key=lambda item: (-item[0], item[1]))
-    if limit is not None:
-        scored = scored[offset : offset + limit]
-    elif offset:
-        scored = scored[offset:]
-    if not scored:
-        return []
-
-    # Classement passé en un seul paramètre JSON : [[code, type, score], ...].
-    # (code, type) identifie la ligne (un code COMD peut être celui d'une COM).
-    ranked = json.dumps([[code, typ, score] for score, _, code, typ in scored])
-    columns = commune_json_columns(list_properties, config)
-    if "type_commune" not in columns:
-        columns.append("type_commune")
-    row_json_sql = commune_json_select_sql(
-        requested_fields,
-        geojson_geometry,
-        score_sql="json(r.value -> 2)",
-        config=config,
+        table="communes",
+        key_column="code_insee",
+        where=where,
+        columns=", ".join(commune_json_columns(list_properties, config)),
+        row_json_sql=commune_json_select_sql(
+            requested_fields,
+            geojson_geometry,
+            score_sql=NOM_SCORE_SQL,
+            config=config,
+        ),
+        params=params,
+        nom=nom,
+        nom_query=nom_query,
+        limit=limit,
+        offset=offset,
+        boost_population=boost_population,
+        join_sql=commune_json_join_sql(config),
     )
-    return db.execute(
-        text(f"""
-            SELECT {row_json_sql}
-            FROM json_each(:ranked) AS r
-            JOIN (
-                SELECT {", ".join(columns)} FROM communes{where}
-                  AND code_insee IN (SELECT value ->> 0 FROM json_each(:ranked))
-            ) AS c
-              ON c.code_insee = r.value ->> 0 AND c.type_commune = r.value ->> 1
-            {commune_json_join_sql(config)}
-            ORDER BY r.key
-        """),
-        {**params, "ranked": ranked},
-    ).fetchall()
 
 
 def list_commune_entities(
@@ -932,11 +893,7 @@ def list_commune_entities(
         if getattr(checkType, geometry) not in fields:
             fields.append(getattr(checkType, geometry))
 
-    # Recherche par nom : 400 sans lettre, limit par défaut NOM_DEFAULT_LIMIT.
-    nom_recherche = normalize_nom_query(nom)
-    if nom_recherche is not None:
-        limit = nom_search_limit(limit)
-
+    # lat/lon : la commune au point ; nom= est ignoré (ni filtre, ni 400).
     point = resolve_lat_lon_point(lat, lon)
     if point:
         lon_f, lat_f = point
@@ -946,7 +903,6 @@ def list_commune_entities(
             lat_f,
             fields,
             config,
-            nom_recherche=nom_recherche,
             code_postal=code_postal,
             code_departement=code_departement,
             region=region,
@@ -954,12 +910,11 @@ def list_commune_entities(
             geometry=geometry,
         )
 
-    boost_population = boost == "population"
-    if boost and boost != "population":
-        raise HTTPException(
-            status_code=400,
-            detail="Valeur de boost non supportée. Utilisez boost=population.",
-        )
+    # Recherche par nom : 400 sans lettre, limit par défaut NOM_DEFAULT_LIMIT.
+    nom_recherche = normalize_nom_query(nom)
+    if nom_recherche is not None:
+        limit = nom_search_limit(limit)
+    boost_population = parse_boost(boost)
 
     list_properties, requested_fields, _ = resolve_commune_field_lists(
         fields,
@@ -1030,9 +985,6 @@ def list_commune_entities(
         where += " AND siren_interco = :code_epci"
         params["code_epci"] = code_epci
 
-    if nom_recherche is not None:
-        where_nom = where + nom_search_sql_clause(params, nom_recherche)
-
     if COMMUNE_INTERCO_COMPETENCES_FIELD in requested_fields:
         params["competences_interco"] = interco_code
     # SQLite construit chaque objet JSON ; Python ne fait que les joindre.
@@ -1066,8 +1018,8 @@ def list_commune_entities(
             requested_fields,
             geojson_geometry,
             where,
-            where_nom,
             params,
+            nom,
             nom_recherche,
             config=config,
             boost_population=boost_population,
@@ -1206,7 +1158,8 @@ COMMUNE_LIST_PARAMS = {
     "nom": Query(
         None,
         description=(
-            "Recherche par nom (partiel, normalisé ; nom exact pour 1 ou 2 lettres)"
+            "Recherche par nom (mots commençant par ceux de la requête ; nom "
+            "exact pour 1 ou 2 lettres ; ignoré avec lat et lon)"
         ),
         max_length=NOM_MAX_LENGTH,
     ),

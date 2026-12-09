@@ -460,7 +460,8 @@ def list_communes(
     """
     Lister les communes (type **COM**).
 
-    Recherche **nom** : tri par pertinence, champ `_score` (0–1, absolu).
+    Recherche **nom** : nom exact en tête puis tri par pertinence, champ
+    `_score` (score de l'API historique).
     """
     try:
         dep_code = resolve_code_departement_filter(codeDepartement)
@@ -568,7 +569,8 @@ def list_communes_associees_deleguees(
     Lister les communes associées (**COMA**) et déléguées (**COMD**).
 
     Champs ignorés dans `fields` : siren, population, codesPostaux, zone.
-    Recherche **nom** : tri par pertinence, champ `_score` (0–1, absolu).
+    Recherche **nom** : nom exact en tête puis tri par pertinence, champ
+    `_score` (score de l'API historique).
     """
     try:
         dep_code = resolve_code_departement_filter(codeDepartement)
@@ -621,7 +623,8 @@ def list_departements(
     Lister les départements.
 
     Par défaut : **nom**, **code**, **codeRegion**.
-    Recherche **nom** : tri par pertinence, champ `_score` (0–1, absolu).
+    Recherche **nom** : nom exact en tête puis tri par pertinence, champ
+    `_score` (score de l'API historique).
     """
     try:
         content = list_departement_entities(
@@ -758,7 +761,8 @@ def list_regions(
     Lister les régions.
 
     Par défaut : **nom**, **code**.
-    Recherche **nom** : tri par pertinence, champ `_score` (0–1, absolu).
+    Recherche **nom** : nom exact en tête puis tri par pertinence, champ
+    `_score` (score de l'API historique).
     """
     try:
         content = list_region_entities(
@@ -933,6 +937,7 @@ def list_epcis(
     fields: Optional[list[str]] = EPCI_LIST_PARAMS["fields"],
     codeDepartement: Optional[str] = EPCI_LIST_PARAMS["codeDepartement"],
     codeRegion: Optional[str] = EPCI_LIST_PARAMS["codeRegion"],
+    boost: Optional[str] = EPCI_LIST_PARAMS["boost"],
     limit: Optional[int] = EPCI_LIST_PARAMS["limit"],
     offset: int = EPCI_LIST_PARAMS["offset"],
     format: FormatOrJson = Format.json,
@@ -945,7 +950,8 @@ def list_epcis(
     Filtre **type** : une ou plusieurs natures juridiques parmi CA, CU, CC,
     MET69, METRO (ex. `type=CA,CU`).
     Par défaut : **nom**, **code**, **codesDepartements**, **codesRegions**, **population**.
-    Recherche **nom** : tri par pertinence, champ `_score` (0–1, absolu).
+    Recherche **nom** : nom exact en tête puis tri par pertinence, champ
+    `_score` (score de l'API historique).
     """
     try:
         content = list_epci_entities(
@@ -960,6 +966,7 @@ def list_epcis(
             geometry=geometry,
             limit=limit,
             offset=offset,
+            boost=boost,
         )
         return json_text_response(content)
     except HTTPException:
@@ -1085,7 +1092,8 @@ def list_intercommunalites(
     Par défaut : **nom**, **code**.
     Filtre **type** : une ou plusieurs natures juridiques (CC, CA, CU, METRO,
     SIVOM, etc. ; ex. `type=SIVU,SIVOM`).
-    Recherche **nom** : tri par pertinence, champ `_score` (0–1, absolu).
+    Recherche **nom** : nom exact en tête puis tri par pertinence, champ
+    `_score` (score de l'API historique).
     """
     try:
         content = list_intercommunalite_entities(
@@ -1223,7 +1231,8 @@ def list_aom(
     Lister les AOM (Autorités Organisatrices de Mobilité).
 
     Par défaut : **nom**, **code**, **nbCommunes**, **codesDepartements**, **codesRegions**.
-    Recherche **nom** : tri par pertinence, champ `_score` (0–1, absolu).
+    Recherche **nom** : nom exact en tête puis tri par pertinence, champ
+    `_score` (score de l'API historique).
     """
     try:
         content = list_aom_entities(

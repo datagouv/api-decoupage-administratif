@@ -14,21 +14,18 @@ from sqlalchemy.orm import Session
 from app.entities.intercommunalites import parse_communes_code
 from app.input_limits import LIST_MAX_VALUES, NOM_MAX_LENGTH
 from app.nom_search import (
-    NOM_SEARCH_CANDIDATE_LIMIT,
+    NOM_SCORE_SQL,
     nom_search_limit,
-    nom_search_sql_clause,
+    nom_search_rows,
     normalize_nom_query,
 )
 from app.sql_json import (
     GEOMETRY_FIELDS,
-    RANKED_SCORE_SQL,
     enum_value,
     geojson_column_sql,
     json_list_or_features_text,
     json_object_sql,
     keep_known_fields,
-    rank_by_nom,
-    ranked_json_rows,
 )
 
 AOM_DEFAULT_PROPERTIES = (
@@ -184,31 +181,23 @@ def list_aom_entities(
             params["offset"] = offset
         rows = db.execute(text(query), params).fetchall()
         return json_list_or_features_text(rows, geojson)
-    where = " WHERE 1=1"
-    candidates = db.execute(
-        text(
-            f"SELECT siren, nom_recherche FROM aom{where}"
-            f"{nom_search_sql_clause(params, nom_query)} LIMIT :candidate_limit"
-        ),
-        {**params, "candidate_limit": NOM_SEARCH_CANDIDATE_LIMIT},
-    ).fetchall()
-    ranked = rank_by_nom(
-        ((siren, nom_recherche, None, siren) for siren, nom_recherche in candidates),
-        nom_query,
-        limit=limit,
-        offset=offset,
-    )
-    rows = ranked_json_rows(
+    rows = nom_search_rows(
         db,
-        aom_json_select_sql(
+        collection="aom",
+        table="aom",
+        key_column="siren",
+        where=" WHERE 1=1",
+        columns=columns,
+        row_json_sql=aom_json_select_sql(
             api_fields,
-            score_sql=RANKED_SCORE_SQL,
+            score_sql=NOM_SCORE_SQL,
             geometry=geojson_geometry,
         ),
-        f"SELECT {columns} FROM aom{where}",
-        "siren",
-        ranked,
-        {},
+        params=params,
+        nom=nom,
+        nom_query=nom_query,
+        limit=limit,
+        offset=offset,
     )
     return json_list_or_features_text(rows, geojson)
 

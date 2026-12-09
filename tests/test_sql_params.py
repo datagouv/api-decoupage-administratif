@@ -8,7 +8,7 @@ import sqlite3
 
 import pytest
 
-from app.sql_params import code_postal_sql, json_code_list_sql, like_contains, sql_in
+from app.sql_params import code_postal_sql, json_code_list_sql, sql_in
 
 HOSTILE = ["'", '"', "%", "_", "') OR 1=1 --", "x'; DROP TABLE t; --"]
 
@@ -85,13 +85,3 @@ def test_json_code_list_no_wildcard(db, value):
     where = json_code_list_sql(params, "deps", "dep", value)
     assert where in (json_code_list_sql({}, "deps", "dep", "x"), " AND 0")
     assert codes(db, where, params) == []
-
-
-def test_like_contains_pattern():
-    assert like_contains("saint") == "%saint%"
-
-
-@pytest.mark.parametrize("value", ["a%", "a_b", "a\\b"])
-def test_like_contains_refuses_wildcards(value):
-    with pytest.raises(ValueError):
-        like_contains(value)

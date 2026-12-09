@@ -13,21 +13,18 @@ from sqlalchemy.orm import Session
 
 from app.input_limits import CODE_MAX_LENGTH, LIST_MAX_VALUES, NOM_MAX_LENGTH
 from app.nom_search import (
-    NOM_SEARCH_CANDIDATE_LIMIT,
+    NOM_SCORE_SQL,
     nom_search_limit,
-    nom_search_sql_clause,
+    nom_search_rows,
     normalize_nom_query,
 )
 from app.sql_json import (
     GEOMETRY_FIELDS,
-    RANKED_SCORE_SQL,
     enum_value,
     geojson_column_sql,
     json_list_or_features_text,
     json_object_sql,
     keep_known_fields,
-    rank_by_nom,
-    ranked_json_rows,
 )
 from app.sql_params import sql_in
 
@@ -188,31 +185,23 @@ def list_region_entities(
         ).fetchall()
         return json_list_or_features_text(rows, geojson)
 
-    where_nom = where + nom_search_sql_clause(params, nom_query)
-    candidates = db.execute(
-        text(
-            f"SELECT code_region, nom_recherche FROM regions{where_nom} "
-            "LIMIT :candidate_limit"
-        ),
-        {**params, "candidate_limit": NOM_SEARCH_CANDIDATE_LIMIT},
-    ).fetchall()
-    ranked = rank_by_nom(
-        ((code, nom_recherche, None, code) for code, nom_recherche in candidates),
-        nom_query,
-        limit=limit,
-        offset=offset,
-    )
-    rows = ranked_json_rows(
+    rows = nom_search_rows(
         db,
-        region_json_select_sql(
+        collection="regions",
+        table="regions",
+        key_column="code_region",
+        where=where,
+        columns=columns,
+        row_json_sql=region_json_select_sql(
             api_fields,
-            score_sql=RANKED_SCORE_SQL,
+            score_sql=NOM_SCORE_SQL,
             geometry=geojson_geometry,
         ),
-        f"SELECT {columns} FROM regions{where}",
-        "code_region",
-        ranked,
-        params,
+        params=params,
+        nom=nom,
+        nom_query=nom_query,
+        limit=limit,
+        offset=offset,
     )
     return json_list_or_features_text(rows, geojson)
 

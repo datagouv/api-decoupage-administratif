@@ -131,7 +131,7 @@ def test_point_far_away_answers_quickly(api_get):
         ("codeRegion=52", "44109"),
         ("codePostal=44000", "44109"),
         ("codePostal=44400", "44143"),  # Rezé, next to Nantes
-        ("nom=rezé", "44143"),
+        ("nom=rezé", "44109"),  # nom ignoré avec lat/lon : la commune au point
         ("codeDepartement=85", "85262"),  # nearest in Vendée
     ],
 )
@@ -155,7 +155,7 @@ def test_point_with_distant_filter_returns_geodesic_nearest(
 
 
 def test_point_with_filter_matching_nothing_is_404(api_get):
-    response = api_get(f"/communes?{NANTES}&nom=zzzz")
+    response = api_get(f"/communes?{NANTES}&codePostal=99999")
     assert response.status_code == 404
 
 
@@ -218,7 +218,6 @@ def test_associee_point_outside_returns_geodesic_nearest(get_json, lat, lon, exp
     [
         ("codeDepartement=49", "49360"),
         ("codeRegion=53", "56064"),  # Shapely answered 35168
-        ("nom=saint", "49320"),  # Shapely answered 85224 (25.6 km vs 21.8 km)
     ],
 )
 def test_associee_point_with_filters(get_json, filters, expected):

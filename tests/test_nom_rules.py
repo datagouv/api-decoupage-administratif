@@ -2,8 +2,10 @@
 
 - No letter once normalized (accents, separators and digits removed): 400.
 - 1 or 2 letters: exact name only (16 communes have such names: Y, Eu, Oz...).
-- 3 letters or more: substring search, ranked by _score.
+- 3 letters or more: names with a word starting with each word of the query,
+  ranked by _score (legacy scoring, see tests/test_nom_score.py).
 - Without limit: at most 50 results.
+- With lat and lon: nom is ignored.
 """
 
 import pytest
@@ -45,9 +47,13 @@ def test_short_nom_is_exact_match(get_json, url, expected_codes):
     assert [item["code"] for item in get_json(url)] == expected_codes
 
 
-def test_short_nom_with_lat_lon(get_json):
-    body = get_json("/communes?nom=eu&lat=50.05&lon=1.42")
-    assert [c["code"] for c in body] == ["76255"]
+@pytest.mark.parametrize("nom", ["paris", "eu", "123", "zzzz"])
+def test_nom_is_ignored_with_lat_lon(get_json, nom):
+    """lat/lon give the commune at the point, whatever nom says (no filter,
+    no 400, no _score)."""
+    body = get_json(f"/communes?nom={nom}&lat=47.2186&lon=-1.5536")
+    assert body == get_json("/communes?lat=47.2186&lon=-1.5536")
+    assert [c["code"] for c in body] == ["44109"]
 
 
 @pytest.mark.parametrize(

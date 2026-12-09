@@ -57,7 +57,8 @@ def test_nom_search_geojson_has_score(get_json):
     assert body["type"] == "FeatureCollection"
     first = body["features"][0]
     assert first["properties"]["code"] == "75056"
-    assert first["properties"]["_score"] == 1.0
+    # Score de l'API historique (nom exact en tête, score non maximal).
+    assert first["properties"]["_score"] == pytest.approx(0.43268583708592734)
     assert first["geometry"]["type"] == "Point"
 
 

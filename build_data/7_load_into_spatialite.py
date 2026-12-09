@@ -75,6 +75,11 @@ AOM_GEOJSON_FALLBACK = os.path.join(DATA_DIR, "aom.geojson.gz")
 SIREN_INSEE_MAPPING_CSV = os.path.join(DATA_DIR, "siren_insee_mapping.csv")
 MAIRIES_GEOJSON = os.path.join(DATA_DIR, "mairies.geojson.gz")
 
+# Tables de la recherche par nom (nom=), construites en SQL après les vues.
+SQL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sql")
+CHAR_FOLD_SQL = os.path.join(SQL_DIR, "char_fold.sql")
+NOM_INDEX_SQL = os.path.join(SQL_DIR, "nom_index.sql")
+
 chef_lieu_com = {
     "975": "97502",
     "977": "97701",
@@ -1669,7 +1674,7 @@ def create_indexes(engine):
         )
 
         # Clé de jointure de la vue interco (m.nn_siren = g.siren) et des
-        # recherches par code (WHERE siren = :code, ranked_json_rows) : sans
+        # recherches par code (WHERE siren = :code, recherche par nom) : sans
         # cet index, SQLite parcourt toute la table à chaque recherche.
         print("  Creating index on interco_metadata.nn_siren...")
         conn.execute(
@@ -1941,6 +1946,47 @@ def create_aom_view(engine):
     print("✓ View 'aom' created successfully (using pre-computed GeoJSON)")
 
 
+def build_nom_index(engine) -> None:
+    """
+    Tables de la recherche par nom (char_fold, nom_postings, nom_idf,
+    nom_norm), en SQL : build_data/sql/char_fold.sql puis nom_index.sql. Ne
+    lit que les noms des vues : relancé seul par --migrate-nom-index.
+    """
+    print("\nBuilding name search tables (nom_postings, nom_idf, nom_norm)...")
+    raw = engine.raw_connection()
+    try:
+        conn = raw.driver_connection
+        try:
+            conn.execute("SELECT ln(2), sqrt(4)")
+        except Exception as e:
+            print(
+                f"❌ SQLite sans fonctions mathématiques ({e}) : la recherche "
+                "par nom en a besoin (SQLite 3.35+ compilé avec "
+                "SQLITE_ENABLE_MATH_FUNCTIONS, cas de Debian et de l'image)."
+            )
+            sys.exit(1)
+        for path in (CHAR_FOLD_SQL, NOM_INDEX_SQL):
+            with open(path, encoding="utf-8") as f:
+                conn.executescript(f.read())
+        conn.commit()
+        for table in ("char_fold", "nom_postings", "nom_idf", "nom_norm"):
+            count = conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+            print(f"  {table}: {count} rows")
+    finally:
+        raw.close()
+    print("✓ Name search tables built")
+
+
+def migrate_nom_index():
+    """Construit ou reconstruit les tables de la recherche par nom sur une base existante."""
+    print("=" * 60)
+    print("MIGRATE NAME SEARCH TABLES (existing database)")
+    print("=" * 60)
+    engine = create_database_connection()
+    build_nom_index(engine)
+    print("\n✓ Migration terminée. Redémarrez l'API si elle tourne déjà.")
+
+
 def print_statistics(engine):
     """Print database statistics"""
     print("\n" + "=" * 60)
@@ -2076,6 +2122,9 @@ def main():
     create_interco_view(engine)
     create_aom_view(engine)
 
+    # Name search tables (read the views)
+    build_nom_index(engine)
+
     # Print statistics
     print_statistics(engine)
 
@@ -2160,5 +2209,7 @@ if __name__ == "__main__":
         migrate_bbox_only()
     elif len(sys.argv) > 1 and sys.argv[1] == "--migrate-admin-geometries":
         migrate_admin_geometries()
+    elif len(sys.argv) > 1 and sys.argv[1] == "--migrate-nom-index":
+        migrate_nom_index()
     else:
         main()
