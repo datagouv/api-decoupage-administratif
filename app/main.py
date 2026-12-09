@@ -4,6 +4,8 @@ API pour accéder aux données des communes françaises
 """
 
 import cProfile
+import logging
+import secrets
 from contextlib import asynccontextmanager
 from typing import Any, List, Literal, Optional, Union
 from urllib.parse import parse_qs, urlencode
@@ -103,6 +105,8 @@ from app.schemas import (
     RegionResponseSchema,
 )
 from app.utils import getenv_bool
+
+logger = logging.getLogger(__name__)
 
 PROFILING = getenv_bool("PROFILING", False)
 SQLALCHEMY_MONITOR_GLOBAL = getenv_bool("SQLALCHEMY_MONITOR_GLOBAL", False)
@@ -233,17 +237,33 @@ if SQLALCHEMY_MONITOR_GLOBAL:
 app.add_middleware(HeadAsGetMiddleware)
 
 
+def error_reference() -> str:
+    """Référence courte d'une erreur, donnée au client et écrite dans le journal."""
+    return secrets.token_hex(4)
+
+
 def server_error(e: Exception) -> HTTPException:
     """
     Erreur inattendue d'un endpoint : 503 si la requête SQL a dépassé
     SQLITE_QUERY_TIMEOUT (app/database.py), sinon 500.
+
+    Le détail de l'exception (requête SQL, noms de tables, messages SQLite) est
+    écrit dans le journal avec la trace, jamais envoyé au client : il reçoit un
+    message générique et une référence pour retrouver l'erreur dans le journal.
     """
+    reference = error_reference()
     if is_query_timeout(e):
+        logger.warning("Requête interrompue (délai dépassé) [ref %s]: %s", reference, e)
         return HTTPException(
             status_code=503,
-            detail="La requête a dépassé le temps maximal autorisé.",
+            detail="La requête a dépassé le temps maximal autorisé "
+            f"(référence : {reference}).",
         )
-    return HTTPException(status_code=500, detail=f"Erreur serveur: {str(e)}")
+    logger.error("Erreur serveur [ref %s]", reference, exc_info=e)
+    return HTTPException(
+        status_code=500,
+        detail=f"Erreur interne du serveur (référence : {reference}).",
+    )
 
 
 def json_text_response(content: str) -> Response:
@@ -303,12 +323,15 @@ def health_check(db: Session = Depends(get_db)):
         db.execute(text("SELECT 1"))
         return {"status": "healthy", "database": "connected"}
     except Exception as e:
+        # Détail dans le journal seulement (voir server_error).
+        reference = error_reference()
+        logger.error("Health check en échec [ref %s]", reference, exc_info=e)
         return JSONResponse(
             status_code=503,
             content={
                 "status": "unhealthy",
                 "database": "disconnected",
-                "error": str(e),
+                "reference": reference,
             },
         )
 
