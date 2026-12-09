@@ -1,7 +1,7 @@
 # Security review of the API
 
 Review of 2026-12-09, on `main` after the merge of PR #43 (`147a243`), plus the
-`nom=` rules committed in `e1e72de`; the fix for point 2 is uncommitted.
+`nom=` rules committed in `e1e72de`.
 
 **Scope:** `app/`, the Dockerfiles, the requirements files and the installed
 Python packages. `build_data/` is out of scope: it never runs exposed on a
@@ -15,18 +15,18 @@ scanner was run, and the Docker image was not built.
 
 | # | Point | Priority | Status |
 |---|---|---|---|
-| 1 | Some requests produce enormous answers | 1: denial of service | Mostly handled (uncommitted for nginx): `nom=` rules; nginx caches every answer, one API call per cold URL; rate limit on cache misses |
-| 2 | One slow request blocks all the others | 1: denial of service | Mostly handled: `def` endpoints, 4 workers, query timeout (uncommitted) |
-| 3 | No concurrency settings in the deployment | 1: denial of service | Handled (uncommitted): 4 workers, `--limit-concurrency`, nginx with cache, rate and connection limits per IP |
-| 4 | Internal errors are sent to clients | 2: information leak | Handled (uncommitted): generic message + reference to clients, details in the log |
-| 5 | Debug options exist in production code | 2: information leak | Handled (uncommitted): warned at startup, clear error when unavailable, configurable profile path |
-| 6 | SQL built by concatenating strings | 3: SQL | Open (no injection found) |
-| 7 | Little validation of input sizes | 3: input | Handled (uncommitted): `nom` 500 characters, codes 50, `fields`/`type`/`zone` 50 values, URL 4 KB in nginx; `LIKE` escaping still relies on normalization |
-| 8 | Dependencies aren't pinned | 4: supply chain | Handled (uncommitted): lock files with exact versions and hashes, `--require-hashes` in the Dockerfile |
-| 9 | No vulnerability scanning | 4: supply chain | Handled (uncommitted): `security_scan.sh` (pip-audit + osv-scanner, locks and image), pre-commit hooks, weekly GitHub Actions job |
-| 10 | The runtime image doesn't match the code | 4: supply chain | Handled (uncommitted): monitor imported only when enabled; compose uses the main `Dockerfile` |
-| 11 | The container runs with too many privileges and too much trust | 5: container | Handled (uncommitted): non-root API, base images pinned by digest, read-only containers without capabilities in compose |
-| 12 | Exposure settings are left at their defaults | 5: container | Handled (uncommitted): public docs confirmed as deliberate; proxy headers trusted from nginx only; CORS `*` and HEAD support (`HEAD-PREFLY.md`) |
+| 1 | Some requests produce enormous answers | 1: denial of service | Mostly handled: `nom=` rules; nginx caches every answer, one API call per cold URL; rate limit on cache misses |
+| 2 | One slow request blocks all the others | 1: denial of service | Mostly handled: `def` endpoints, 4 workers, query timeout |
+| 3 | No concurrency settings in the deployment | 1: denial of service | Handled: 4 workers, `--limit-concurrency`, nginx with cache, rate and connection limits per IP |
+| 4 | Internal errors are sent to clients | 2: information leak | Handled: generic message + reference to clients, details in the log |
+| 5 | Debug options exist in production code | 2: information leak | Handled: warned at startup, clear error when unavailable, configurable profile path |
+| 6 | SQL built by concatenating strings | 3: SQL | Handled: no request value pasted into SQL; `LIKE` wildcards fixed; guard test on every parameter |
+| 7 | Little validation of input sizes | 3: input | Handled: `nom` 500 characters, codes 50, `fields`/`type`/`zone` 50 values, URL 4 KB in nginx |
+| 8 | Dependencies aren't pinned | 4: supply chain | Handled: lock files with exact versions and hashes, `--require-hashes` in the Dockerfile |
+| 9 | No vulnerability scanning | 4: supply chain | Handled: `security_scan.sh` (pip-audit + osv-scanner, locks and image), pre-commit hooks, weekly GitHub Actions job |
+| 10 | The runtime image doesn't match the code | 4: supply chain | Handled: monitor imported only when enabled; compose uses the main `Dockerfile` |
+| 11 | The container runs with too many privileges and too much trust | 5: container | Handled: non-root API, base images pinned by digest, read-only containers without capabilities in compose |
+| 12 | Exposure settings are left at their defaults | 5: container | Handled: public docs confirmed as deliberate; proxy headers trusted from nginx only; CORS `*` and HEAD support (`HEAD-PREFLY.md`) |
 
 Suggested order: 1–3, then 4, then 8–10, then 11, then 6, 7 and 12.
 
@@ -94,7 +94,7 @@ loop on one URL is enough.
   - 3 letters or more: substring search, as before.
   - Code in `app/nom_search.py`; tests in `tests/test_nom_rules.py`.
 
-**Done since (uncommitted):** nginx in front of the API caches every answer,
+**Done since:** nginx in front of the API caches every answer,
 the big ones included, with one API call per cold URL (`proxy_cache_lock`),
 and rate-limits cache misses per IP (`NGINX.md`). Note that `nom=` with nothing after it returns the full list: the
 comma-splitting middleware drops empty parameters, so the request is treated
@@ -133,7 +133,7 @@ parallel, would spread the load and stay absorbable for a while. Point 2 alone,
 with only fast requests, would go unnoticed. Together, a few heavy requests per
 second, from a single machine, are enough to make the whole API unavailable.
 
-**Done (2026-12-09, uncommitted on `main`): options A + C.**
+**Done (2026-12-09): options A + C.**
 
 - **A:** every endpoint that queries the database is now a plain `def`
   (`app/main.py`; only `root()` and `lifespan()` stay `async`). FastAPI runs
@@ -160,7 +160,7 @@ The test client (one Python process downloading all the answers) was probably
 the bottleneck, which is why 1 and 4 workers look similar here; the difference
 should show on a real multi-client load.
 
-**Also done (uncommitted): option D, bounding requests.**
+**Also done: option D, bounding requests.**
 
 - **Concurrency limit:** `ENV UVICORN_LIMIT_CONCURRENCY=100` in both
   Dockerfiles. Per worker, beyond 100 open connections (idle keep-alive ones
@@ -218,7 +218,7 @@ The Dockerfile starts uvicorn with a single worker and no limit on simultaneous
 connections. Nothing upstream (reverse proxy, rate limiter, response cache)
 appears in the repository.
 
-**Handled (uncommitted):** 4 workers and `UVICORN_LIMIT_CONCURRENCY=100` (point
+**Handled:** 4 workers and `UVICORN_LIMIT_CONCURRENCY=100` (point
 2), and an nginx in `docker-compose.yml` (`NGINX.md`): cache of every answer,
 the API no longer published on the host, 20 r/s per IP on cache misses (burst
 100) and 20 simultaneous connections per IP, then 429. Behind another proxy,
@@ -236,7 +236,7 @@ the API no longer published on the host, 20 r/s per IP on cache misses (burst
 - **Why it matters:** this shows the schema to anyone probing the API and makes
   crafted attacks easier.
 
-**Handled (uncommitted):** `server_error()` (`app/main.py`, used by every
+**Handled:** `server_error()` (`app/main.py`, used by every
 endpoint) and `/health` no longer send the exception's text.
 
 - **To the client:** a generic message with a short random reference, for
@@ -263,7 +263,7 @@ endpoint) and `/health` no longer send the exception's text.
   variables, and `config.env` shows they get toggled. Turned on by mistake in
   production, they leak data into logs and cost performance.
 
-**Handled (uncommitted):** the options stay (they're useful in development),
+**Handled:** the options stay (they're useful in development),
 but can no longer be on unnoticed.
 - **Warned at startup:** each option turned on logs a warning in every worker,
   saying what it does and that it isn't for production, e.g. `Option de
@@ -300,6 +300,44 @@ text.
   injection. A single shared way to build these fragments would make that
   mistake harder.
 
+**Handled, 2026-12-09.** Inventory: 43 distinct pieces pasted
+into SQL text (104 uses), nearly all column names and fragments written in
+the code. Only `zone` and `type` pasted request values (checked first, but
+in separate lines, 4 copies).
+
+- **No request value pasted into SQL any more:** `app/sql_params.py` holds
+  the shared helpers. `sql_in(column, values, params, prefix)` binds each
+  value (`:zone_0, :zone_1`); it replaces the `zone` copies (communes,
+  departements, regions), `type` (communes), the `code_insee IN` list and the
+  interco `nature` filter. Behavior unchanged: an invalid `zone` still
+  ignores the whole filter, as in the legacy API.
+- **`LIKE` wildcards (a real bug, not an injection):** values were bound but
+  `%` and `_` weren't escaped. `codePostal=%` returned all 34,964 communes,
+  `codeDepartement=%` (intercommunalities, EPCI) all of them up to `limit`,
+  `codeDepartement=4_` departments 40–49. These filters now use `instr()`, a
+  literal search with no wildcard: `code_postal_sql` (exact code in the list)
+  and `json_code_list_sql` (exact code in the JSON list). A value with a
+  comma (or a quote for JSON lists) matches nothing. Same speed as `LIKE`
+  (measured: 9.7 vs 10.9 ms, 9.1 vs 9.3 ms).
+- **Name search:** normalization already removes `%`, `_` and `\`.
+  `like_contains` checks it and raises `ValueError` otherwise, instead of
+  escaping: `LIKE … ESCAPE` measured up to +44% on the name search.
+- **Guard test, `tests/test_sql_guard.py`:** reads `/openapi.json`, so it
+  covers every route and text parameter, including future ones. Hostile
+  values (quotes, `--`, `;`, `\`, `%`, `_`) must never give a 500, and `%`/`_`
+  must answer like a value matching nothing (except `nom`: 400). On the
+  previous code it finds exactly the 5 wildcard cases above; on the new code,
+  none. About 800 requests: through nginx, raise the rate limit as for the
+  whole suite.
+- **Unit tests, `tests/test_sql_params.py`:** the helpers on an in-memory
+  SQLite database; the SQL text never depends on the value.
+- **Checked:** valid queries return the same results as before (postal
+  codes, departments including `2A`, regions, zones, types, natures, name
+  search with `lat`/`lon`); test suite through compose: 770 passed.
+- **Not done, deliberately:** moving to a query builder (SQLAlchemy Core)
+  would rewrite every entity, with a regression risk in the tuned
+  JSON-building SQL, for code without an injection.
+
 ### 7. Little validation of input sizes
 
 - **Strings:** `nom`, `code` and `codePostal` have no maximum length.
@@ -312,7 +350,7 @@ text.
 - **Done:** `nom=` must now contain at least one letter, and 1–2 letters use an
   exact match (see point 1).
 
-**Handled (uncommitted), sizes chosen on 2026-12-09** from the data and from
+**Handled, sizes chosen on 2026-12-09** from the data and from
 real URLs (`urls_to_test.txt`: query strings under 160 characters, at most
 9 `fields`):
 
@@ -333,8 +371,7 @@ real URLs (`urls_to_test.txt`: query strings under 160 characters, at most
 - **Checked:** `tests/test_input_limits.py` (19 tests: over the limit → 422,
   at the limit and real values → 200); through nginx, a 4.2 KB URL → 414 and
   a 5 KB cookie → 400; test suite through compose: 734 passed.
-- **Still open:** the `LIKE` pattern of the name search still relies on
-  normalization to remove `%` and `_`.
+- **`LIKE` wildcards:** handled in point 6.
 
 ## Priority 4: dependencies and supply chain
 
@@ -345,7 +382,7 @@ on), with no lock file and no integrity hashes. Each Docker build installs
 whatever is newest that day, possibly a broken or compromised release. No two
 builds are guaranteed identical, and it's hard to know what runs in production.
 
-**Handled (uncommitted):**
+**Handled:**
 - **Inputs and locks:** the direct dependencies are in `requirements-api.in`
   and `requirements.in` (which includes the API's). `update_requirements.sh`
   (`uv pip compile --universal --generate-hashes`) generates
@@ -372,7 +409,7 @@ builds are guaranteed identical, and it's hard to know what runs in production.
   SpatiaLite, curl) aren't scanned either, for example with Trivy.
 - **Note:** these tools query online vulnerability databases.
 
-**Handled (uncommitted):** `security_scan.sh` runs pip-audit 2.10.1 and
+**Handled:** `security_scan.sh` runs pip-audit 2.10.1 and
 osv-scanner 2.7.1 (its official Docker image, pinned by digest) on both locks,
 then osv-scanner on the API's Docker image.
 - **Fails** on any Python package vulnerability, and on any Debian
@@ -394,7 +431,7 @@ then osv-scanner on the API's Docker image.
 - **Leftover library:** `curl` the tool is gone, but `libcurl3t64-gnutls` is
   still in the API image, pulled in by PROJ (`libproj25`); 44 of the open
   curl CVEs are in it. Unused by the API, but present.
-- **Run regularly (uncommitted):** new vulnerabilities are published while
+- **Run regularly:** new vulnerabilities are published while
   the repository doesn't change.
   - **Weekly GitHub Actions job** (`.github/workflows/security-scan.yml`):
     builds the API image (`--pull`, so with the latest Debian updates) and
@@ -412,12 +449,12 @@ then osv-scanner on the API's Docker image.
 
 ### 10. The runtime image doesn't match the code
 
-- **Missing package (fixed, uncommitted):** `app/main.py` always imported
+- **Missing package (fixed):** `app/main.py` always imported
   `fastapi_sqlalchemy_monitor`, which is only in `requirements.txt`, so the
   image would probably have crashed at startup. It is now imported only when
   `SQLALCHEMY_MONITOR_GLOBAL` is on, so the API image doesn't need this
   diagnostic tool; install `requirements.txt` to use that option.
-- **Diverging Dockerfiles (fixed, uncommitted):** `docker-compose.yml` used
+- **Diverging Dockerfiles (fixed):** `docker-compose.yml` used
   `dockerfile.local`, older (Python 3.11 on Bookworm, no SpatiaLite, so
   `lat`/`lon` searches couldn't work). Compose now builds the `api` stage of
   the main `Dockerfile` (`target: api`), the same image as production minus
@@ -430,7 +467,7 @@ then osv-scanner on the API's Docker image.
 
 ### 11. The container runs with too many privileges and too much trust
 
-- **Root (fixed, uncommitted):** there was no `USER` line in the Dockerfile,
+- **Root (fixed):** there was no `USER` line in the Dockerfile,
   so the API ran as root. The `api` stage now creates a system user `apigeo`
   with a fixed numeric UID/GID, 10001 (so `runAsNonRoot` can be checked under
   Kubernetes), and runs as `USER 10001:10001`. Code and packages stay owned by
@@ -438,15 +475,15 @@ then osv-scanner on the API's Docker image.
   only writes to `/tmp` (`PROFILING`). The full image (`FROM api`) inherits
   the user. The `build-data` and `sqlite-mmap` build stages still run as root:
   they never run exposed.
-- **Unchecked download (fixed, uncommitted):** the database was downloaded
+- **Unchecked download (fixed):** the database was downloaded
   during the build with `curl` and no checksum check, from a URL that no longer
   works. The `Dockerfile` now builds it in a first stage by running the
   `build_data/` scripts in order, and copies only `data/apigeo.db` into the API
   image. The scripts themselves still download their sources without checksum
   checks, but only in the build stage.
-- **Leftover tool (fixed, uncommitted):** `curl` is no longer installed in the
+- **Leftover tool (fixed):** `curl` is no longer installed in the
   API image.
-- **Floating base image (fixed, uncommitted):** `python:3.13-slim-trixie` was a
+- **Floating base image (fixed):** `python:3.13-slim-trixie` was a
   tag, which can change between builds. It's now pinned by its multi-platform
   index digest (`ARG PYTHON_IMAGE=…@sha256:168d3a…`), and nginx too
   (`nginx:1.30.8-alpine@sha256:8eb04f…`). Debian security updates still reach
@@ -454,7 +491,7 @@ then osv-scanner on the API's Docker image.
   deliberate change: take the new digest with
   `docker buildx imagetools inspect <image>` (Dependabot could propose these
   updates; it isn't configured).
-- **Container privileges in compose (added, uncommitted):**
+- **Container privileges in compose (added):**
   - **API:** read-only root filesystem, `/tmp` in memory, **all Linux
     capabilities dropped**, `no-new-privileges`. Checked in the container:
     UID 10001, `CapEff 0`, `NoNewPrivs 1`, `/app` not writable.
@@ -468,7 +505,7 @@ then osv-scanner on the API's Docker image.
   - These settings are in `docker-compose.yml`: another deployment
     (Kubernetes, `docker run`) must set its own equivalents (`--read-only`,
     `--cap-drop ALL`, `--security-opt no-new-privileges`).
-- **Rebuilt SQLite (uncommitted, deliberate trade-off):** the images install a
+- **Rebuilt SQLite (deliberate trade-off):** the images install a
   `libsqlite3-0` rebuilt from Debian's own source with a higher
   `SQLITE_MAX_MMAP_SIZE` (`build_sqlite_mmap.sh`), held with `apt-mark hold`.
   It carries every Debian patch of the version it was built from (7 CVE
@@ -488,10 +525,10 @@ then osv-scanner on the API's Docker image.
   major version (`swagger-ui-dist@5`), so a compromised or changed CDN file
   would run in visitors' browsers on the API's origin. Serving these files
   from the API (pinned) would remove that dependency, if wanted later.
-- **Proxies (handled, uncommitted):** in compose, uvicorn trusts the
+- **Proxies (handled):** in compose, uvicorn trusts the
   `X-Forwarded-*` headers (`FORWARDED_ALLOW_IPS`), which is safe because only
   nginx can reach the API; nginx limits per client IP.
-- **CORS (handled, uncommitted):** there was no CORS policy, so cross-origin
+- **CORS (handled):** there was no CORS policy, so cross-origin
   use from browsers broke (the legacy API allows it). Now
   `Access-Control-Allow-Origin: *`, from the API's `CORSMiddleware` and from
   nginx on every answer, cache included; preflights answered; HEAD supported.

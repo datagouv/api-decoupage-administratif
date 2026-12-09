@@ -267,7 +267,7 @@ nginx/warm_cache.sh                            # préchauffe les grosses répons
 
 | Variable (nginx) | Défaut | Rôle |
 |---|---|---|
-| `DATA_VERSION` | `dev` | Préfixe de la clé de cache : le changer à chaque nouvelle base |
+| `DATA_VERSION` | `dev` | Préfixe de la clé de cache : le changer à chaque nouvelle base, et à chaque version du code qui change des réponses (sinon les anciennes restent servies jusqu’à `NGINX_CACHE_VALID`) |
 | `NGINX_CACHE_MAX_SIZE` | `20g` | Taille maximale du cache (volume `nginx_cache`) |
 | `NGINX_CACHE_VALID` | `30d` | Durée de vie d’une entrée |
 | `NGINX_CLIENT_MAX_AGE` | `3600` | `Cache-Control` envoyé aux clients, en secondes |
