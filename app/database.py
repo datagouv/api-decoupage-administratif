@@ -70,7 +70,8 @@ def warn_if_mmap_capped(requested: int, granted: int) -> None:
         _mmap_cap_warned = True
         logger.warning(
             "mmap_size plafonné par SQLite : %d Mo mappés sur %d Mo de base "
-            "(limite SQLITE_MAX_MMAP_SIZE de la libsqlite3)",
+            "(limite SQLITE_MAX_MMAP_SIZE de la libsqlite3 ; voir "
+            "build_sqlite_mmap.sh)",
             granted // 2**20,
             requested // 2**20,
         )
@@ -156,8 +157,9 @@ def configure_sqlite(dbapi_connection, connection_record):
     # Memory-mapped I/O sur tout le fichier : les connexions lisent les pages
     # directement dans le cache du système (partagé), sans copie dans le cache
     # propre à chaque connexion. SQLite plafonne la valeur à sa limite de
-    # compilation (SQLITE_MAX_MMAP_SIZE, 2 Go pour la libsqlite3 de Debian) :
-    # au-delà, seul le début du fichier est mappé.
+    # compilation, SQLITE_MAX_MMAP_SIZE : 2 Go pour la libsqlite3 de Debian
+    # (seul le début du fichier est alors mappé), 1 Tio pour celle recompilée
+    # dans les images Docker (build_sqlite_mmap.sh) : base entière.
     requested = mmap_size_for(DB_FILE)
     cursor.execute(f"PRAGMA mmap_size = {requested}")
     warn_if_mmap_capped(requested, cursor.execute("PRAGMA mmap_size").fetchone()[0])

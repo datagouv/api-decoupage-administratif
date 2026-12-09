@@ -1,4 +1,8 @@
-# Trois étapes :
+# Quatre étapes :
+# 0. sqlite-mmap : recompile le paquet Debian libsqlite3-0 pour que SQLite
+#    puisse mapper en mémoire toute la base (PRAGMA mmap_size, plafonné à 2 Go
+#    par la libsqlite3 de Debian) ; voir build_sqlite_mmap.sh. Installé dans
+#    les étapes build-data et api, sans les outils de compilation.
 # 1. build-data : construit data/apigeo.db en lançant dans l'ordre les scripts
 #    de build_data/ (téléchargements COG, Banatic, La Poste, IGN, OSM... puis
 #    conversion, simplification et chargement SpatiaLite).
@@ -22,14 +26,32 @@
 ARG PYTHON_IMAGE=python:3.13-slim-trixie
 
 # ---------------------------------------------------------------------------
+# Étape 0 : libsqlite3-0 recompilé (SQLITE_MAX_MMAP_SIZE au-delà de 2 Go)
+# ---------------------------------------------------------------------------
+FROM ${PYTHON_IMAGE} AS sqlite-mmap
+
+# Limite de PRAGMA mmap_size, en octets (défaut du script : 1 Tio).
+ARG SQLITE_MAX_MMAP_SIZE=0x10000000000
+
+COPY build_sqlite_mmap.sh /tmp/build_sqlite_mmap.sh
+# Paquets .deb dans /debs, non installés ici (~6 min, puis en cache).
+RUN SQLITE_MAX_MMAP_SIZE="${SQLITE_MAX_MMAP_SIZE}" INSTALL_LIBSQLITE=0 OUT_DIR=/debs \
+    sh /tmp/build_sqlite_mmap.sh
+
+# ---------------------------------------------------------------------------
 # Étape 1 : construction de data/apigeo.db
 # ---------------------------------------------------------------------------
 FROM ${PYTHON_IMAGE} AS build-data
 
+# libsqlite3-0 recompilé (étape 0), bloqué pour qu'apt ne le remplace pas ;
+# installé avant SpatiaLite, qui l'utilise. Même bibliothèque que l'API.
 # SpatiaLite : 7_load_into_spatialite.py crée une base SpatiaLite
 # (InitSpatialMetadata). GDAL, GEOS et PROJ viennent des wheels Python
 # (pyogrio, fiona, shapely, pyproj).
-RUN apt-get update && apt-get install -y --no-install-recommends \
+COPY --from=sqlite-mmap /debs/libsqlite3-0_*.deb /tmp/
+RUN dpkg -i /tmp/libsqlite3-0_*.deb && apt-mark hold libsqlite3-0 \
+    && rm /tmp/libsqlite3-0_*.deb \
+    && apt-get update && apt-get install -y --no-install-recommends \
     libsqlite3-mod-spatialite \
     && rm -rf /var/lib/apt/lists/*
 
@@ -67,9 +89,16 @@ RUN python build_data/7_load_into_spatialite.py && ls -l data/apigeo.db
 # ---------------------------------------------------------------------------
 FROM ${PYTHON_IMAGE} AS api
 
+# libsqlite3-0 recompilé (étape 0) : app/database.py mappe toute la base
+# (PRAGMA mmap_size = taille du fichier), au-delà des 2 Go de Debian. Bloqué
+# pour qu'apt ne le remplace pas ; une mise à jour de sécurité de sqlite3
+# demande de reconstruire l'image (docker build --no-cache, ou --pull).
 # Libs runtime pour shapely/pyproj, et SpatiaLite (ST_Within / KNN2 sur
 # communes_geometries.geom, créée par build_data/7_load_into_spatialite.py)
-RUN apt-get update && apt-get install -y --no-install-recommends \
+COPY --from=sqlite-mmap /debs/libsqlite3-0_*.deb /tmp/
+RUN dpkg -i /tmp/libsqlite3-0_*.deb && apt-mark hold libsqlite3-0 \
+    && rm /tmp/libsqlite3-0_*.deb \
+    && apt-get update && apt-get install -y --no-install-recommends \
     libgeos-c1t64 \
     libproj25 \
     libsqlite3-mod-spatialite \
