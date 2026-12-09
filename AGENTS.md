@@ -47,3 +47,50 @@ Why: `app/query_params.py` and `app/sql_json.py` were imported by tracked
 code from December 2026 but never committed. The committed API crashed at
 startup (`ModuleNotFoundError: No module named 'app.sql_json'`) while every
 local test and Docker build passed.
+
+## Scope: ask before changing
+
+- **Investigate, explain or plan means no file changes.** When the request is
+  to investigate, explain, compare or plan, answer (or write the requested
+  document) without modifying code, tests, configuration or data.
+- **Plan first for broad changes.** Before a change that touches several
+  entities or changes the API's answers, give the plan and the decisions to
+  make, and wait for the answer before editing.
+
+## Tests: check the disk first
+
+Before running the test suite through compose, check the free space with
+`df -h /`. Each new `DATA_VERSION` leaves the previous cache entries in the
+`nginx_cache` volume, and the cache limit (`NGINX_CACHE_MAX_SIZE`, 20 GB by
+default) can be larger than the disk. When the disk is full, nginx can't
+write its cache and drops connections: dozens of unrelated tests then fail
+with `RemoteDisconnected`.
+
+## Commits
+
+- **`.git` is read-only for agents:** don't run `git add` or `git commit`.
+  Give an `.sh` script at the repository root instead, run by a person with
+  `sh x.sh && rm x.sh`. No `Co-Authored-By` lines in commit messages.
+- **Each commit stands on its own:** it must pass the export check above by
+  itself, and its message must not describe behaviour that only comes with a
+  later commit.
+
+## Data
+
+- **Temporary data fixes are fine for testing.** To check an idea or save
+  time, you can patch the built database (`data/apigeo.db`) directly, for
+  example with a SQL `UPDATE`, an added table or a one-off script.
+- **The production fix goes in the earliest step that can fix it.** Fix the
+  step of `build_data/` that first reads the original source files and
+  produces the wrong value (download, assembly or loading). A full rebuild
+  from the source files must then give the right data with no extra step.
+- **Not as production fixes:**
+  - a SQL patch run on an already-built database;
+  - a script that corrects the database after the build;
+  - API code that works around wrong data at request time.
+
+  Use these only for testing, and say so.
+- **`--migrate-*` options are allowed:** they apply to an existing database
+  the same code the full build runs, as a shortcut, not as a separate fix.
+- **When the source itself is wrong** and the fix can't be made where it's
+  read: report it and ask. Don't add a correction step on your own.
