@@ -15,9 +15,9 @@ scanner was run, and the Docker image was not built.
 
 | # | Point | Priority | Status |
 |---|---|---|---|
-| 1 | Some requests produce enormous answers | 1: denial of service | Partly handled: `nom=` rules done; big answers to be cached |
+| 1 | Some requests produce enormous answers | 1: denial of service | Mostly handled (uncommitted for nginx): `nom=` rules; nginx caches every answer, one API call per cold URL; rate limit on cache misses |
 | 2 | One slow request blocks all the others | 1: denial of service | Mostly handled: `def` endpoints, 4 workers, query timeout (uncommitted) |
-| 3 | No concurrency settings in the deployment | 1: denial of service | Partly handled: 4 workers, `--limit-concurrency`; no proxy, rate limit or cache yet |
+| 3 | No concurrency settings in the deployment | 1: denial of service | Handled (uncommitted): 4 workers, `--limit-concurrency`, nginx with cache, rate and connection limits per IP |
 | 4 | Internal errors are sent to clients | 2: information leak | Open |
 | 5 | Debug options exist in production code | 2: information leak | Open |
 | 6 | SQL built by concatenating strings | 3: SQL | Open (no injection found) |
@@ -25,8 +25,8 @@ scanner was run, and the Docker image was not built.
 | 8 | Dependencies aren't pinned | 4: supply chain | Open |
 | 9 | No vulnerability scanning | 4: supply chain | Open |
 | 10 | The runtime image doesn't match the code | 4: supply chain | Handled (uncommitted): monitor imported only when enabled; compose uses the main `Dockerfile` |
-| 11 | The container runs with too many privileges and too much trust | 5: container | Partly handled: no download or `curl` in the image (uncommitted); root and floating base image remain |
-| 12 | Exposure settings are left at their defaults | 5: container | Open (some may be deliberate) |
+| 11 | The container runs with too many privileges and too much trust | 5: container | Partly handled: no download or `curl` in the API image; nginx pinned to `1.30.8-alpine` (uncommitted); API runs as root on a floating base image |
+| 12 | Exposure settings are left at their defaults | 5: container | Partly handled (uncommitted): proxy headers trusted from nginx only; CORS `*` (API and nginx) and HEAD support, as in the legacy API (`HEAD-PREFLY.md`) |
 
 Suggested order: 1–3, then 4, then 8–10, then 11, then 6, 7 and 12.
 
@@ -94,8 +94,9 @@ loop on one URL is enough.
   - 3 letters or more: substring search, as before.
   - Code in `app/nom_search.py`; tests in `tests/test_nom_rules.py`.
 
-**Still to do:** the cache for big answers, and a rate limit at the reverse
-proxy. Note that `nom=` with nothing after it returns the full list: the
+**Done since (uncommitted):** nginx in front of the API caches every answer,
+the big ones included, with one API call per cold URL (`proxy_cache_lock`),
+and rate-limits cache misses per IP (`NGINX.md`). Note that `nom=` with nothing after it returns the full list: the
 comma-splitting middleware drops empty parameters, so the request is treated
 as having no `nom`.
 
@@ -217,6 +218,12 @@ The Dockerfile starts uvicorn with a single worker and no limit on simultaneous
 connections. Nothing upstream (reverse proxy, rate limiter, response cache)
 appears in the repository.
 
+**Handled (uncommitted):** 4 workers and `UVICORN_LIMIT_CONCURRENCY=100` (point
+2), and an nginx in `docker-compose.yml` (`NGINX.md`): cache of every answer,
+the API no longer published on the host, 20 r/s per IP on cache misses (burst
+100) and 20 simultaneous connections per IP, then 429. Behind another proxy,
+`set_real_ip_from` must be set, or all clients share these limits.
+
 ## Priority 2: information leaks
 
 ### 4. Internal errors are sent to clients
@@ -320,11 +327,15 @@ builds are guaranteed identical, and it's hard to know what runs in production.
 
 - **Docs:** `/docs` and `/openapi.json` are public. Acceptable for a public API,
   as long as it's a deliberate choice.
-- **Proxies:** no `--proxy-headers` / trusted-proxy setting. Behind a reverse
-  proxy, logs and any future IP-based rate limiting would only see the proxy's
-  address.
-- **CORS:** no CORS policy is set, deliberately or not, which affects use from
-  browsers.
+- **Proxies (handled, uncommitted):** in compose, uvicorn trusts the
+  `X-Forwarded-*` headers (`FORWARDED_ALLOW_IPS`), which is safe because only
+  nginx can reach the API; nginx limits per client IP.
+- **CORS (handled, uncommitted):** there was no CORS policy, so cross-origin
+  use from browsers broke (the legacy API allows it). Now
+  `Access-Control-Allow-Origin: *`, from the API's `CORSMiddleware` and from
+  nginx on every answer, cache included; preflights answered; HEAD supported.
+  `*` is fine for public data without cookies or authentication. Details in
+  `HEAD-PREFLY.md`.
 
 ## Already good
 

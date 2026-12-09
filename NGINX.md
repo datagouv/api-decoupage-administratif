@@ -1,141 +1,148 @@
-# Plan: nginx in front of the API, with a cache for big answers
+# nginx in front of the API, with a cache
 
-Plan of 2026-12-09. Nothing is implemented yet. Related: `SECURITY.md`
-(points 1, 3, 10, 11 and 12).
+Implemented on 2026-12-09 (plan of the same day, then broadened: everything
+is cached by default). Files: `docker-compose.yml` (service `nginx`),
+`nginx/templates/default.conf.template`, `nginx/warm_cache.sh`, gzip in
+`app/main.py`. Related: `SECURITY.md` (points 1, 3, 11 and 12) and
+`HEAD-PREFLY.md` (HEAD, CORS and the cache).
 
 ## 1. Compose layout
 
-- **New `nginx` service** in `docker-compose.yml`:
-  - an official image pinned to an exact version (for example
-    `nginx:1.27-alpine`, or by digest, which also answers point 11 of
-    `SECURITY.md`);
-  - its configuration in a new `nginx/` folder, mounted read-only;
-  - a **named volume** for the cache, so it survives container restarts.
-- **The API is no longer published on the host.** `ports: "8000:8000"` becomes
-  `expose: 8000`, so all traffic goes through nginx, which takes over host
-  port 8000 so clients see no change.
-- **`depends_on` with a health check** on the API's `/health`, so nginx only
-  forwards to a ready API. The API image has no `curl`, so the check would use
-  Python.
-- **Done (prerequisite):** compose now builds the `api` stage of the main
-  `Dockerfile` (`target: api`) and mounts the local `data/apigeo.db`.
+- **`nginx` service**, image pinned to `nginx:1.30.8-alpine` (the current
+  stable version; update it deliberately). Its configuration is the
+  `nginx/templates/` folder, mounted read-only: at startup the image runs
+  `envsubst` on it with the `NGINX_*` and `DATA_VERSION` variables and writes
+  `/etc/nginx/conf.d/default.conf`.
+- **Named volume `nginx_cache`** for the cache: it survives restarts and
+  recreations of the container.
+- **The API is no longer published on the host**: `expose: 8000` only. nginx
+  takes host port 8000, so clients see no change.
+- **Health check** on the API (`/health`, in Python: the image has no `curl`);
+  nginx starts once the API is healthy.
+- `FORWARDED_ALLOW_IPS: "*"` on the API: uvicorn trusts the `X-Forwarded-*`
+  headers from nginx and logs the client's IP. Safe because only nginx can
+  reach the API.
 
-## 2. Which answers are cached
+## 2. What is cached
 
-A `map` on the query string sets a "cacheable" flag when:
+**Every `GET`, whatever its parameters**, except `/health`. Stored statuses:
+200 and the ones that only depend on the data, **400, 404, 422**. Never 5xx
+(SQL timeout, uvicorn's concurrency limit, server errors), nor 429 or 307.
 
-- **there are no query parameters** (`/communes`, `/departements`, but also
-  `/communes/75056`, which is small and harmless to cache);
-- **`format=geojson`** is present;
-- **`fields` mentions `contour`, `centre`, `mairie` or `bbox`**, whether
-  written with commas, repeated (`fields=a&fields=b`) or URL-encoded (`%2C`).
+`HEAD` uses the same entry as `GET`: nginx forwards a `HEAD` miss to the API
+as a `GET` (`proxy_cache_convert_head`, on by default) and the key has no
+method.
 
-Everything else, notably `nom=` searches and `lat`/`lon`, goes straight to the
-API. Only `GET`/`HEAD` with status **200** are stored: never the 503 from the
-query timeout or the concurrency limit, nor 500s. 404s are not stored at first.
+## 3. Key, lifetime, invalidation
 
-**Option:** since the data only changes at each rebuild, caching *every* 200
-answer would be simpler and would also absorb small requests. The rule above
-is the targeted version requested. Extending it later is a one-line change.
+- **Key:** `DATA_VERSION|path|query string`.
+- **Invalidation:** set a new `DATA_VERSION` when deploying a new database
+  (`DATA_VERSION=2026-12-09 docker compose up -d`). Old entries are no longer
+  served and are evicted over time. Or empty the volume:
+  `docker compose down && docker volume rm <project>_nginx_cache`.
+- **Lifetime:** `NGINX_CACHE_VALID` (30 days); an entry not requested during
+  that time is evicted too. Size capped by `NGINX_CACHE_MAX_SIZE` (20 GB),
+  least recently used first.
+- **To clients:** `Cache-Control: public, max-age=NGINX_CLIENT_MAX_AGE` (1 h)
+  on 2xx/3xx; `no-store` on `/health`.
+- **Known limit:** `?a=1&b=2` and `?b=2&a=1` are two entries, so a client can
+  dodge the cache by varying the URL. The rate limit (section 6) is what
+  protects the API there.
 
-## 3. Cache key and invalidation
+## 4. Big answers, cold calls, simultaneous requests
 
-- **Key:** method + path + query string, prefixed by a **data version**
-  (`DATA_VERSION`, passed as an environment variable through the nginx image's
-  built-in templates).
-- **Invalidation at each rebuild:** bump `DATA_VERSION`. Old entries are no
-  longer used and are evicted over time. Open-source nginx has no selective
-  purge, so the alternative is to empty the cache volume when deploying.
-- **Lifetime:** a long one (for example 7 days, or until the next rebuild),
-  with `max_size` (for example 10–20 GB) and least-recently-used eviction. A
-  single `/groupement_collectivites_territoriales` contour answer is 727 MB, so
-  the size needs choosing with care.
-- **Known limit:** `?a=1&b=2` and `?b=2&a=1` are two different entries, and
-  someone can vary the URL to dodge the cache. Normalizing the query string
-  would need nginx's JavaScript module (njs), which is optional and for later.
+- **`proxy_cache_lock`** (timeout 150 s, above the API's 60 s SQL timeout):
+  measured, 20 simultaneous requests on a cold URL → 1 request to the API,
+  19 `HIT`s.
+- **`proxy_cache_use_stale`** (error, timeout, updating, 500/502/503/504) and
+  **`proxy_cache_background_update`**: if the API is slow or down, nginx
+  serves the copy it has.
+- **`proxy_read_timeout 180s`**; buffering on, through temporary files up to
+  4 GB (`proxy_max_temp_file_size`): nginx reads the API's answer quickly, and
+  a slow client no longer holds an API worker.
 
-## 4. Big answers, cold calls and simultaneous requests
+## 5. Compression (option B)
 
-Measured on the dev VM (`SECURITY.md`, point 2): with contours, the biggest
-answers are `/groupement_collectivites_territoriales` (727 MB, 31–37 s cold,
-7 s warm) and `/communes` (353 MB, 23–30 s cold, 3.3 s warm).
+- The API compresses (Starlette `GZipMiddleware`, **level 1**, above 1000
+  bytes). Measured on GeoJSON: ratio 2.5× at level 1 against 2.6× at level 9,
+  but 86 MB/s instead of 6 MB/s (the 727 MB answer would take 2 minutes at
+  level 9).
+- nginx always asks the API for gzip (`Accept-Encoding: gzip`) and ignores
+  `Vary` for the cache, so there is **one compressed copy per URL**. Clients get
+  `Vary: Accept-Encoding`. Clients
+  that don't accept gzip get it decompressed by nginx (`gunzip`); nginx never
+  recompresses.
 
-- **`proxy_cache_lock on`:** if 50 clients ask for the same missing URL, only
-  one request reaches the API and the others wait for its answer. That's the
-  main protection for the 30 s cold calls. Its `proxy_cache_lock_timeout` must
-  exceed the API's 60 s query timeout, or the waiting requests go to the API
-  anyway.
-- **`proxy_cache_use_stale` (updating, error, timeout, `http_503`) and
-  `proxy_cache_background_update`:** if the API is slow, overloaded or down,
-  nginx serves the copy it already has.
-- **`proxy_read_timeout`** above the API's 60 s, for example 120 s. Otherwise
-  nginx gives up first.
-- **Buffering:** keep it on. nginx reads the API's answer quickly, which frees
-  the worker, then sends it to the client at the client's pace. That removes
-  the "slow client holds 727 MB in the API's memory" problem.
+Measured through nginx (dev VM, database on sshfs):
 
-## 5. Compression
+| Answer | Size (gzip / plain) | MISS | HIT, gzip client | HIT, plain client |
+|---|---|---|---|---|
+| `/communes?format=geojson&geometry=contour` | 123 MB / 353 MB | 13–42 s | 0.09 s | 1.8 s |
+| `/groupement_collectivites_territoriales?…contour` | 254 MB / 727 MB | 17–34 s | — | 3.7 s |
 
-GeoJSON compresses very well, probably 5–10 times smaller (to be measured),
-which saves a lot of bandwidth. Two options:
+Content after decompression is byte-identical to the uncompressed answer.
 
-- **A. gzip in nginx:** simple, but nginx recompresses the cached answer **on
-  every hit**. For 727 MB that's seconds of CPU per request.
-- **B. gzip in the API** (Starlette's `GZipMiddleware`), with nginx caching the
-  compressed variant (it handles `Vary: Accept-Encoding`). Each answer is
-  compressed once, then served from the cache at almost no CPU cost.
+## 6. Protection
 
-Recommendation: **B** for the big answers, or A at a low level (1–2) to start,
-measuring the CPU.
-
-## 6. Protection (points 1, 3 and 12 of `SECURITY.md`)
-
-- **`limit_req` per IP**, for example 10 requests/s with a burst of 20,
-  possibly stricter on cache misses; **`limit_conn` per IP**, for example 10
-  simultaneous connections.
-- **`server_tokens off`**, small request-size limits (the API only receives
-  `GET`s).
-- **Real client IP:** nginx sends `X-Forwarded-For`, and uvicorn gets
-  `--proxy-headers --forwarded-allow-ips` set to the nginx container. Otherwise
-  the API's logs, and any IP rule, only see nginx.
-- **Consistency with uvicorn:** the number of connections nginx keeps open to
-  the API must stay below `UVICORN_LIMIT_CONCURRENCY` (100 per worker).
+- **Rate limit per IP on cache misses only**: `NGINX_RATE_LIMIT` (20 r/s) with
+  a burst of `NGINX_RATE_BURST` (100), then 429. Misses go through a second,
+  internal `server` (127.0.0.1:8001) that applies the limit, keyed on the
+  client IP sent by the public server (`X-Real-IP`). nginx checks rate limits
+  before looking in the cache, hence the second server. Cache hits are not
+  rate-limited: they cost almost nothing. Measured: 300 quick requests on a
+  cached URL → 300 × 200; on 300 distinct URLs → 192 × 200, 108 × 429.
+- **Simultaneous connections per IP**: `NGINX_CONN_PER_IP` (20), on all
+  requests, then 429. Measured: 40 parallel → 20 × 200, 20 × 429.
+- Only `GET`/`HEAD`, plus CORS preflights (`OPTIONS`) answered by nginx with
+  204; other methods get 403. `server_tokens off`, `client_max_body_size 16k`.
+- **CORS:** `Access-Control-Allow-Origin: *` added by nginx to every answer,
+  cached or not, errors included; the API's CORS headers are hidden so a cache
+  entry filled without `Origin` still works in browsers. Details in
+  `HEAD-PREFLY.md`.
+- **Behind another proxy** (HTTPS in front): every request then comes from that
+  proxy's IP, so all clients share the limits. Configure
+  `set_real_ip_from` / `real_ip_header` before production.
+- At most 8 idle connections per nginx process to the API, well below
+  `UVICORN_LIMIT_CONCURRENCY` (100 per worker).
 
 ## 7. Observability
 
-- An **`X-Cache-Status`** response header (`HIT`, `MISS`, `BYPASS`…) to check
-  behavior.
-- An access log with the cache status and response time.
-- A **`Cache-Control: public, max-age=…`** header for cached answers, so
-  browsers and any CDN can keep them too.
+- `X-Cache-Status` header on every answer (`HIT`, `MISS`, `BYPASS`, `STALE`…).
+- Access log with the cache status and times:
+  `... 200 123261575 cache=MISS rt=13.201 urt=13.150`.
 
 ## 8. Warm-up after a deploy
 
-A short script that requests the heavy URLs through nginx (the seven contour
-lists, the full lists without parameters). The first real users then find them
-already cached instead of waiting 30 s.
+`nginx/warm_cache.sh [base URL]` requests, one by one, the heavy answers of
+the seven list endpoints (no parameter, `fields=contour`, GeoJSON with
+contours or centres) and prints the status, time and cache status of each.
 
-## 9. Verification
+## 9. Verification (2026-12-09)
 
-1. Two identical calls: `MISS` then `HIT`, the second fast.
-2. Not cached: `nom=` searches, `lat`/`lon`, 503 and 500 errors.
-3. Cached: the three rules (no parameters, `format=geojson`, geometry fields),
-   in all the forms of `fields` described in section 2.
-4. 20 identical requests on a cold URL: only one reaches the API
-   (`proxy_cache_lock`).
-5. Changing `DATA_VERSION`: everything becomes `MISS` again.
-6. The `limit_req` and `limit_conn` limits answer 429 or 503.
-7. The test suite (681 tests) runs **through nginx**.
-8. Compressed sizes and CPU for the big answers.
+1. Two identical calls: `MISS` then `HIT`. Cache kept across a restart. ✅
+2. Cached in every form: no parameter, `nom=`, `lat`/`lon`, 404, 400.
+   `/health`: `BYPASS`. ✅
+3. Same content for gzip and plain clients, from one cache entry. ✅
+4. 20 simultaneous cold requests: 1 reaches the API. ✅
+5. New `DATA_VERSION`: `MISS`, then `HIT`; back to the old one: `HIT`. ✅
+6. Rate and connection limits: 429 (numbers in section 6). ✅
+7. **Test suite through nginx: 681 passed (709 with the HEAD/CORS tests), cold cache (22 s) and warm cache
+   (10 s)**, run with the rate limit raised
+   (`NGINX_RATE_LIMIT=1000r/s NGINX_RATE_BURST=1000`). With the default limits
+   it fails with 429s: it sends about 60 distinct, uncached requests per
+   second from one IP, which is the traffic the limit is there to slow down.
+8. Fixed along the way: redirects (`/communes/` → `/communes`) lost the port;
+   nginx now forwards the client's `Host` (`$http_host`).
 
-## Decisions to take
+## 10. Open points
 
-1. **Host port:** nginx on 8000 (no change for clients) or 80/443? Is HTTPS
-   handled by nginx or by something in front?
-2. **Scope:** the targeted cache rule as requested, or every 200 answer?
-3. **Invalidation:** a `DATA_VERSION` key, or emptying the volume at each
-   deploy?
-4. **Compression:** A (nginx) or B (API + cache)?
-5. **Rate limits:** the proposed values, or values based on real traffic?
-6. ~~**`dockerfile.local`:** align compose on the main `Dockerfile` first?~~
-   Done: compose uses the `api` stage of the `Dockerfile`.
+- **One 502 on a cold `/groupement_collectivites_territoriales` contour list:**
+  a uvicorn worker died while building the answer, and uvicorn restarted it.
+  Not reproduced in the next three tries. The API container's memory peaks at
+  3.3–4.3 GB while building that 727 MB answer (with or without gzip), so the
+  most likely cause is memory pressure on the 11 GB dev VM; the kernel log
+  wasn't readable to confirm it. nginx didn't cache the 502, and the retry
+  succeeded. Warming the cache after deploy (`nginx/warm_cache.sh`) makes it
+  a one-time cost.
+- **HTTPS:** not handled here; nginx listens on 8000 in plain HTTP.
+- **Rate limit values:** defaults to adjust with real traffic.

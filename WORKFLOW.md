@@ -198,13 +198,31 @@ environ 25 Go de disque (sources, GeoJSON intermédiaires, base), accès réseau
 `.dockerignore` exclut `data/` et `sources/` : la construction les génère
 elle-même.
 
-`docker-compose.yml` construit l’étape `api` du `Dockerfile` (`target: api`)
-et monte la base `data/apigeo.db` construite en local : la construction de la
-base n’est pas exécutée par `docker compose build`.
+`docker-compose.yml` lance deux services :
+- **`api`** : l’étape `api` du `Dockerfile` (`target: api`), avec la base
+  `data/apigeo.db` construite en local montée en lecture seule (la construction
+  de la base n’est pas exécutée par `docker compose build`). Plus de port
+  publié sur l’hôte ;
+- **`nginx`** (`nginx:1.30.8-alpine`) sur le port **8000** : cache de toutes
+  les réponses, limites par IP. Configuration dans
+  `nginx/templates/default.conf.template`, détails dans [NGINX.md](NGINX.md).
 
 ```bash
-docker compose up --build
+docker compose up -d --build
+DATA_VERSION=2026-12-09 docker compose up -d   # nouvelle base : nouveau cache
+nginx/warm_cache.sh                            # préchauffe les grosses réponses
 ```
+
+| Variable (nginx) | Défaut | Rôle |
+|---|---|---|
+| `DATA_VERSION` | `dev` | Préfixe de la clé de cache : le changer à chaque nouvelle base |
+| `NGINX_CACHE_MAX_SIZE` | `20g` | Taille maximale du cache (volume `nginx_cache`) |
+| `NGINX_CACHE_VALID` | `30d` | Durée de vie d’une entrée |
+| `NGINX_CLIENT_MAX_AGE` | `3600` | `Cache-Control` envoyé aux clients, en secondes |
+| `NGINX_RATE_LIMIT` / `NGINX_RATE_BURST` | `20r/s` / `100` | Débit par IP des requêtes absentes du cache, puis 429 |
+| `NGINX_CONN_PER_IP` | `20` | Connexions simultanées par IP, puis 429 |
+
+Chaque réponse porte un en-tête `X-Cache-Status` (`HIT`, `MISS`…).
 
 ---
 
@@ -227,7 +245,8 @@ Pour l’AOM seulement (nouveau millésime RT) : mettre à jour `AOM_SOURCE_URL`
 puis relancer le script 1 et les étapes 6 → 7.
 
 Après chaque reconstruction, les premières requêtes sont lentes (cache disque
-froid) : voir `SECURITY.md` et `NGINX.md` (préchauffage).
+froid) : avec docker compose, changer `DATA_VERSION` puis lancer
+`nginx/warm_cache.sh` (voir `NGINX.md`).
 
 ---
 
@@ -253,7 +272,9 @@ Fonctionnement :
 - `PRAGMA mmap_size` vaut la taille de la base, plafonnée par SQLite (2 Go pour
   la libsqlite3 de Debian ; un avertissement est journalisé).
 - Les réponses JSON sont construites par SQLite (`json_object`) et renvoyées
-  telles quelles.
+  telles quelles, compressées en gzip (niveau 1) si le client l’accepte.
+- `HEAD` est accepté partout (traité comme `GET`, sans corps) ; CORS ouvert à
+  toute origine (`*`), préflight compris (voir [HEAD-PREFLY.md](HEAD-PREFLY.md)).
 
 ---
 
@@ -309,8 +330,9 @@ Fonctionnement :
 Mesures et comparaison avec l’API historique : [BENCHMARK.md](BENCHMARK.md).
 Les réponses les plus lourdes sont les listes complètes avec
 `format=geojson&geometry=contour` (jusqu’à 727 Mo pour
-`/groupement_collectivites_territoriales`) ; un cache nginx est prévu
-([NGINX.md](NGINX.md)).
+`/groupement_collectivites_territoriales`) : servies par le cache nginx en
+quelques secondes au lieu de 20 à 40 s ([NGINX.md](NGINX.md)). L’API compresse
+ses réponses en gzip (niveau 1, environ 2,5 fois plus petites).
 
 ---
 
@@ -320,7 +342,8 @@ Les réponses les plus lourdes sont les listes complètes avec
 - [PERFORMANCE.md](PERFORMANCE.md)
 - [BENCHMARK.md](BENCHMARK.md) — performances comparées à l’API historique
 - [SECURITY.md](SECURITY.md) — revue de sécurité et suivi des corrections
-- [NGINX.md](NGINX.md) — plan du reverse proxy nginx et de son cache
+- [NGINX.md](NGINX.md) — reverse proxy nginx et son cache
+- [HEAD-PREFLY.md](HEAD-PREFLY.md) — requêtes HEAD, préflight CORS et cache
 - [ENRICHISSEMENT_SIREN.md](ENRICHISSEMENT_SIREN.md)
 - [ENRICHISSEMENT_EPCI.md](ENRICHISSEMENT_EPCI.md)
 - [DEPARTEMENTS.md](DEPARTEMENTS.md)
@@ -351,3 +374,6 @@ Les réponses les plus lourdes sont les listes complètes avec
 8. **503 « Exceeded concurrency limit »** : plus de connexions ouvertes que
    `UVICORN_LIMIT_CONCURRENCY` sur un processus ; augmenter la valeur ou
    `WEB_CONCURRENCY`.
+9. **429 via nginx** : limite par IP atteinte (débit des requêtes absentes du
+   cache ou connexions simultanées). Pour lancer les tests à travers nginx :
+   `NGINX_RATE_LIMIT=1000r/s NGINX_RATE_BURST=1000 docker compose up -d`.
