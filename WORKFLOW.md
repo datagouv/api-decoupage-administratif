@@ -174,8 +174,12 @@ uvicorn app.main:app --reload
 
 ## 🐳 Docker
 
-Le `Dockerfile` a trois étapes :
+Le `Dockerfile` a quatre étapes :
 
+0. **`sqlite-mmap`** : recompile le paquet Debian `libsqlite3-0` avec
+   `SQLITE_MAX_MMAP_SIZE` à 1 Tio (`build_sqlite_mmap.sh`, ~6 min la première
+   fois, puis en cache). Les étapes suivantes installent ce paquet (bloqué
+   par `apt-mark hold`) avant SpatiaLite ;
 1. **`build-data`** : lance les 7 scripts de `build_data/` dans l’ordre (une
    couche Docker par script) et produit `data/apigeo.db` ;
 2. **`api`** : l’image de l’API, sans base ;
@@ -269,8 +273,13 @@ Fonctionnement :
 - Les endpoints sont synchrones (`def`) : FastAPI les exécute dans son pool de
   40 threads, et les requêtes SQLite tournent en parallèle. Le pool SQLAlchemy
   a 40 connexions (`DB_POOL_SIZE`), une par thread.
-- `PRAGMA mmap_size` vaut la taille de la base, plafonnée par SQLite (2 Go pour
-  la libsqlite3 de Debian ; un avertissement est journalisé).
+- `PRAGMA mmap_size` vaut la taille de la base : elle est lue directement dans
+  le cache du système, partagé par toutes les connexions. La libsqlite3 de
+  Debian plafonne cette valeur à 2 Go (un avertissement est journalisé) ; les
+  images Docker utilisent une libsqlite3 recompilée sans ce plafond
+  (`build_sqlite_mmap.sh`, à relancer aussi pour une installation hors Docker).
+  Après une mise à jour de sécurité de sqlite3 dans Debian, reconstruire
+  l’image (`docker build --pull --no-cache`).
 - Les réponses JSON sont construites par SQLite (`json_object`) et renvoyées
   telles quelles, compressées en gzip (niveau 1) si le client l’accepte.
 - `HEAD` est accepté partout (traité comme `GET`, sans corps) ; CORS ouvert à

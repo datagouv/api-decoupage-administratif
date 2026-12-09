@@ -322,6 +322,15 @@ builds are guaranteed identical, and it's hard to know what runs in production.
   API image.
 - **Floating base image:** `python:3.13-slim-trixie` is a tag, not a fixed
   digest, so it can change between builds.
+- **Rebuilt SQLite (uncommitted, deliberate trade-off):** the images install a
+  `libsqlite3-0` rebuilt from Debian's own source with a higher
+  `SQLITE_MAX_MMAP_SIZE` (`build_sqlite_mmap.sh`), held with `apt-mark hold`.
+  It carries every Debian patch of the version it was built from (7 CVE
+  fixes in 3.46.1-7+deb13u2), but a **new Debian security update of sqlite3
+  no longer reaches the image by itself**: rebuild without cache
+  (`docker build --pull --no-cache`), which rebuilds from the current Debian
+  version. Worth a scheduled rebuild or a check of
+  `https://security-tracker.debian.org/tracker/source-package/sqlite3`.
 
 ### 12. Exposure settings are left at their defaults
 
