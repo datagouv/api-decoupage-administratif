@@ -1,5 +1,71 @@
+# Trois étapes :
+# 1. build-data : construit data/apigeo.db en lançant dans l'ordre les scripts
+#    de build_data/ (téléchargements COG, Banatic, La Poste, IGN, OSM... puis
+#    conversion, simplification et chargement SpatiaLite).
+# 2. api : l'image de l'API, sans base. docker-compose.yml la construit seule
+#    (target: api) et monte une base data/apigeo.db construite en local :
+#    l'étape 1 n'est alors pas exécutée.
+# 3. image finale (docker build . sans --target) : l'étape api avec la base
+#    copiée depuis l'étape 1. Sources et fichiers intermédiaires (plusieurs
+#    dizaines de Go) n'y entrent pas.
+#
+# Ressources de la machine qui construit : l'étape 1 demande beaucoup de
+# mémoire (7_load_into_spatialite.py a été tué par manque de mémoire sur une
+# VM de 11 Go) et d'espace disque (~25 Go : sources, GeoJSON intermédiaires,
+# base). Elle a besoin d'accès réseau (téléchargements, API OpenStreetMap).
+#
+# Les téléchargements sont dans le cache de couches de Docker : pour
+# reconstruire la base avec des données à jour, changer DATA_VERSION
+# (docker build --build-arg DATA_VERSION=2026-12-09 .) ou --no-cache.
+
 # trixie : SpatiaLite 5.1 (KNN2, utilisé par /communes?lat=&lon=)
-FROM python:3.13-slim-trixie
+ARG PYTHON_IMAGE=python:3.13-slim-trixie
+
+# ---------------------------------------------------------------------------
+# Étape 1 : construction de data/apigeo.db
+# ---------------------------------------------------------------------------
+FROM ${PYTHON_IMAGE} AS build-data
+
+# SpatiaLite : 7_load_into_spatialite.py crée une base SpatiaLite
+# (InitSpatialMetadata). GDAL, GEOS et PROJ viennent des wheels Python
+# (pyogrio, fiona, shapely, pyproj).
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libsqlite3-mod-spatialite \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV PYTHONUNBUFFERED=1
+ENV PYTHONDONTWRITEBYTECODE=1
+ENV DB_FILE=/build/data/apigeo.db
+
+WORKDIR /build
+
+COPY requirements.txt requirements-api.txt ./
+RUN pip install --no-cache-dir -r requirements.txt -r requirements-api.txt
+
+# Les scripts lisent assets/ et importent app/ (normalize_string, géométries) ;
+# ils s'exécutent depuis /build (chemins data/ et sources/ relatifs).
+COPY assets ./assets
+COPY app ./app
+COPY build_data ./build_data
+
+# Invalide le cache des étapes suivantes (nouveaux téléchargements).
+ARG DATA_VERSION=unset
+RUN echo "DATA_VERSION=${DATA_VERSION}" && mkdir -p data sources
+
+# Une couche par script : si un script échoue, les précédents restent en cache
+# et la reconstruction repart de celui-là.
+RUN python build_data/1_download_decoupage_administratif_data.py
+RUN python build_data/2_download_geometries_ign.py
+RUN python build_data/3_convert_admin_express_into_geojson.py
+RUN python build_data/4_assemble_communes_and_mairies_from_source.py
+RUN python build_data/5_simplify_geojson.py
+RUN python build_data/6_assemble_by_admin_units.py
+RUN python build_data/7_load_into_spatialite.py && ls -l data/apigeo.db
+
+# ---------------------------------------------------------------------------
+# Étape 2 : image de l'API, sans base
+# ---------------------------------------------------------------------------
+FROM ${PYTHON_IMAGE} AS api
 
 # Libs runtime pour shapely/pyproj, et SpatiaLite (ST_Within / KNN2 sur
 # communes_geometries.geom, créée par build_data/7_load_into_spatialite.py)
@@ -7,7 +73,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libgeos-c1t64 \
     libproj25 \
     libsqlite3-mod-spatialite \
-    curl \
     && rm -rf /var/lib/apt/lists/*
 
 ENV DB_FILE=/app/data/apigeo.db
@@ -21,13 +86,27 @@ RUN pip install --no-cache-dir -r requirements-api.txt
 
 COPY app ./app
 
-RUN mkdir -p /app/data && \
-    curl -fsSL -o /tmp/apigeo.db \
-    "https://www.data.gouv.fr/api/1/datasets/r/287ffd4b-9b48-44fc-853e-a5160d9452a7" && \
-    mv /tmp/apigeo.db /app/data/apigeo.db
+# Processus uvicorn (chacun avec sa boucle d'événements et son pool de
+# threads). uvicorn lit WEB_CONCURRENCY à défaut de --workers : à ajuster au
+# nombre de cœurs au déploiement (docker run -e WEB_CONCURRENCY=...).
+ENV WEB_CONCURRENCY=4
+# Par worker : au-delà de 100 connexions ouvertes (inactives en keep-alive
+# comprises) ou requêtes en cours, uvicorn répond 503 tout de suite au lieu de
+# les empiler. Derrière un reverse proxy, garder cette valeur au-dessus du
+# nombre de connexions qu'il maintient ouvertes vers chaque worker.
+ENV UVICORN_LIMIT_CONCURRENCY=100
+# Durée maximale d'une requête SQL en secondes (app/database.py, 0 : sans limite).
+ENV SQLITE_QUERY_TIMEOUT=60
 
 EXPOSE 8000
 
 ENTRYPOINT ["uvicorn"]
 
 CMD ["app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+
+# ---------------------------------------------------------------------------
+# Étape 3 : image complète, API + base construite à l'étape 1
+# ---------------------------------------------------------------------------
+FROM api
+
+COPY --from=build-data /build/data/apigeo.db /app/data/apigeo.db

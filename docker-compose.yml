@@ -2,14 +2,18 @@ services:
   api:
     build:
       context: .
-      dockerfile: dockerfile.local
+      dockerfile: Dockerfile
+      # Étape api du Dockerfile : l'image de l'API sans base. La construction
+      # de la base (étape build-data, très gourmande) n'est pas exécutée : la
+      # base construite en local est montée ci-dessous.
+      target: api
     container_name: apigeo2_api
     environment:
       DB_FILE: /app/data/apigeo.db
     ports:
       - "8000:8000"
     volumes:
-      # Base SQLite préparée en local (5_load_into_spatialite.py)
+      # Base SpatiaLite construite en local (build_data/7_load_into_spatialite.py)
       - ./data/apigeo.db:/app/data/apigeo.db:ro
       # Décommenter pour le dev hot-reload :
       # - ./app:/app/app

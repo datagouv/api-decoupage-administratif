@@ -15,8 +15,9 @@ from download_urls import (
     OSM_COMMUNES_COM_COMMUNES_NOT_IN_ADMIN_EXPRESS_URL,
 )
 
-# Configuration des sources
-SOURCES_PATH = Path(__file__).parent / "sources"
+# Configuration des sources : sources/ relatif au répertoire courant (racine
+# du dépôt), comme les scripts 3 et 4 qui les lisent.
+SOURCES_PATH = Path("sources")
 
 
 ADMIN_EXPRESS_FILE = ADMIN_EXPRESS_URL.split("/")[-1]

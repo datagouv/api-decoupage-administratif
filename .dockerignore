@@ -9,11 +9,19 @@ __pycache__
 venv
 env
 
-# Données sources / géométries lourdes (monter data/apigeo.db via volume)
-data/**/*.geojson
-data/**/*.csv
-data/**/*.shp
-data/**/*.gpkg
+# Données (19 Go : bases, GeoJSON, CSV) et sources téléchargées (1,8 Go) :
+# le Dockerfile les génère dans son étape build-data ; docker-compose monte
+# data/apigeo.db par un volume.
+data/
+sources/
+
+# Fichiers locaux sans rapport avec l'image
+OUT_DIR/
+*.log
+*.log.*
+nohup.out*
+results-prod.json.gz*
+errors_api_file.*
 
 # Docs et notebooks
 *.md
