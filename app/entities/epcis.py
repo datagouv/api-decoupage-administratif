@@ -87,8 +87,8 @@ def list_epci_entities(
         geometry=geometry,
         limit=limit,
         offset=offset,
-        entity_label="EPCI",
         default_properties=EPCI_DEFAULT_PROPERTIES,
+        legacy_order=True,
     )
 
 
@@ -107,7 +107,6 @@ def get_epci_entity_by_code(
         geometry,
         natures=EPCI_NATURES,
         not_found_detail=f"EPCI avec le code {code} non trouvé",
-        entity_label="EPCI",
         default_properties=EPCI_DEFAULT_PROPERTIES,
     )
 
@@ -125,8 +124,6 @@ EPCI_LIST_PARAMS = {
     "fields": INTERCOMMUNALITE_LIST_PARAMS["fields"],
     "codeDepartement": INTERCOMMUNALITE_LIST_PARAMS["codeDepartement"],
     "codeRegion": INTERCOMMUNALITE_LIST_PARAMS["codeRegion"],
-    "format": INTERCOMMUNALITE_LIST_PARAMS["format"],
-    "geometry": INTERCOMMUNALITE_LIST_PARAMS["geometry"],
     "limit": INTERCOMMUNALITE_LIST_PARAMS["limit"],
     "offset": INTERCOMMUNALITE_LIST_PARAMS["offset"],
 }

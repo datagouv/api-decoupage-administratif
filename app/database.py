@@ -2,6 +2,7 @@
 Database connection and session management
 """
 
+import logging
 import os
 import sqlite3
 from typing import Any
@@ -30,11 +31,42 @@ engine_args: dict[str, Any] = {
     "pool_size": 10,
     "max_overflow": 20,
     "pool_timeout": 30,
-    "pool_pre_ping": True,
+    # Pas de pool_pre_ping : il ajoute un SELECT 1 à chaque requête, inutile
+    # pour un fichier SQLite local (pas de connexion réseau qui expire).
 }
 engine_args["echo"] = SQLALCHEMY_MONITOR_EACH
 
 engine = create_engine(DATABASE_URL, **engine_args)
+
+
+logger = logging.getLogger(__name__)
+
+# 64 Mo si la taille du fichier est inconnue (base absente au démarrage).
+DEFAULT_MMAP_SIZE = 64 * 1024 * 1024
+
+
+def mmap_size_for(db_file: str) -> int:
+    """Taille à mapper en mémoire : celle du fichier de la base."""
+    try:
+        return max(os.path.getsize(db_file), DEFAULT_MMAP_SIZE)
+    except OSError:
+        return DEFAULT_MMAP_SIZE
+
+
+_mmap_cap_warned = False
+
+
+def warn_if_mmap_capped(requested: int, granted: int) -> None:
+    """Avertit une seule fois si SQLite mappe moins que le fichier entier."""
+    global _mmap_cap_warned
+    if granted < requested and not _mmap_cap_warned:
+        _mmap_cap_warned = True
+        logger.warning(
+            "mmap_size plafonné par SQLite : %d Mo mappés sur %d Mo de base "
+            "(limite SQLITE_MAX_MMAP_SIZE de la libsqlite3)",
+            granted // 2**20,
+            requested // 2**20,
+        )
 
 
 @event.listens_for(engine, "connect")
@@ -57,8 +89,14 @@ def configure_sqlite(dbapi_connection, connection_record):
     # Keep frequently accessed pages in memory
     cursor.execute("PRAGMA cache_size = -64000")
 
-    # Memory-mapped I/O (64 MB)
-    cursor.execute("PRAGMA mmap_size = 67108864")
+    # Memory-mapped I/O sur tout le fichier : les connexions lisent les pages
+    # directement dans le cache du système (partagé), sans copie dans le cache
+    # propre à chaque connexion. SQLite plafonne la valeur à sa limite de
+    # compilation (SQLITE_MAX_MMAP_SIZE, 2 Go pour la libsqlite3 de Debian) :
+    # au-delà, seul le début du fichier est mappé.
+    requested = mmap_size_for(DB_FILE)
+    cursor.execute(f"PRAGMA mmap_size = {requested}")
+    warn_if_mmap_capped(requested, cursor.execute("PRAGMA mmap_size").fetchone()[0])
 
     cursor.close()
 

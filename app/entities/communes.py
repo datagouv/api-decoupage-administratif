@@ -20,7 +20,9 @@ from app.nom_search import (
 from app.normalize_string import normalize_string
 from app.sql_json import (
     EMPTY_FEATURE_COLLECTION,
+    GEOMETRY_FIELDS,
     comma_list_sql,
+    enum_value,
     geojson_column_sql,
     json_object_sql,
 )
@@ -307,6 +309,8 @@ class CommunesEndpointConfig:
     # les 8 voisins sont presque toujours des COM écartées par le filtre
     # (~300 ms pour rien) ; on passe alors directement à l'étape 3.
     use_knn2: bool = True
+    # Ordre des listes (colonnes de la sous-requête « c »).
+    list_order_by: tuple[str, ...] = ("code_insee",)
 
 
 def commune_type_com_sql(params: dict) -> str:
@@ -359,6 +363,9 @@ COMMUNES_ASSOCIEES_CONFIG = CommunesEndpointConfig(
     enrich_from_parent=True,
     map_type_label=True,
     use_knn2=False,
+    # Comme l'API historique : associées (COMA) puis déléguées (COMD), chacune
+    # par code. type_commune est toujours dans « c » (map_type_label).
+    list_order_by=("type_commune", "code_insee"),
 )
 
 
@@ -418,41 +425,23 @@ def resolve_commune_field_lists(
 ):
     """Build SQL columns and requested API fields from ?fields=."""
     if fields:
-        requested_fields = fields
-        for field in requested_fields:
-            if field == COMMUNE_INTERCO_COMPETENCES_FIELD:
-                if not allow_interco_competences:
-                    raise HTTPException(
-                        status_code=400,
-                        detail=(
-                            "Le champ 'competences' n'est disponible que sur "
-                            "/epcis/{code}/communes et "
-                            "/groupement_collectivites_territoriales/{code}/communes."
-                        ),
-                    )
-                continue
-            if field == COMMUNE_AOM_FIELD:
-                if not allow_aom:
-                    raise HTTPException(
-                        status_code=400,
-                        detail=(
-                            "Le champ 'aom' n'est disponible que sur /communes/{code}."
-                        ),
-                    )
-                continue
-            if field in config.forbidden_fields:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Le champ '{field}' n'est pas autorisé pour cet endpoint.",
+        # Comme l'API historique : un champ que l'endpoint ne propose pas est
+        # ignoré (competences : /epcis/{code}/communes et
+        # /groupement_collectivites_territoriales/{code}/communes ; aom :
+        # /communes/{code} ; forbidden_fields ; intercommunalites sans siren).
+        requested_fields = [
+            field
+            for field in fields
+            if not (
+                (
+                    field == COMMUNE_INTERCO_COMPETENCES_FIELD
+                    and not allow_interco_competences
                 )
-        if (
-            "intercommunalites" in requested_fields
-            and "siren" in config.forbidden_fields
-        ):
-            raise HTTPException(
-                status_code=400,
-                detail="Le champ 'intercommunalites' n'est pas disponible pour cet endpoint.",
+                or (field == COMMUNE_AOM_FIELD and not allow_aom)
+                or field in config.forbidden_fields
+                or (field == "intercommunalites" and "siren" in config.forbidden_fields)
             )
+        ] or [CommuneField.nom, CommuneField.code]
     else:
         requested_fields = []
 
@@ -497,7 +486,7 @@ def get_commune_entity_by_code(
     code: str,
     fields: Optional[list[CommuneFieldType]],
     format: Literal["json", "geojson"],
-    geometry: str,
+    geometry: Optional[str],
     db: Session,
     config: CommunesEndpointConfig,
     *,
@@ -519,10 +508,9 @@ def get_commune_entity_by_code(
         ]
     geojson_geometry = None
     if format == "geojson":
-        if geometry is None:
-            geometry = "centre"
-        # Géométrie inconnue : AttributeError (500), comme avant.
-        geojson_geometry = getattr(CommuneField, geometry).value
+        # Valeur validée par la route (CommuneGeometry ou
+        # CommuneAssocieeDelegueeGeometry : 422 sinon).
+        geojson_geometry = enum_value(geometry) or "centre"
     sql_params: dict = {"code": code}
     if config.label == "commune":
         type_filter = " AND type_commune IN ('COM', 'ARM')"
@@ -696,8 +684,6 @@ COMMUNE_ASSOCIEE_FIELD_JSON_SQL: dict[str, str] = {
     "contour": geojson_column_sql("geometry_geojson"),
     "centre": geojson_column_sql("centre_geojson"),
     "bbox": geojson_column_sql("bbox_geojson"),
-    # Seulement comme géométrie GeoJSON (geometry=mairie sur /{code}).
-    "mairie": geojson_column_sql("mairie_geojson"),
 }
 
 
@@ -798,8 +784,8 @@ def commune_json_select_sql(
         if config.enrich_from_parent
         else COMMUNE_FIELD_JSON_SQL
     )
-    if mairie_fallback:
-        # Mairie absente → centre.
+    if mairie_fallback and "mairie" in field_sql:
+        # Mairie absente → centre (pas de champ mairie pour COMA / COMD).
         field_sql["mairie"] = (
             "CASE WHEN json_valid(c.geometry_geojson) "
             f"THEN COALESCE({field_sql['mairie']}, {field_sql['centre']}) "
@@ -810,7 +796,7 @@ def commune_json_select_sql(
         (field, sql)
         for field, sql in field_sql.items()
         if (field in ("nom", "code") or field in requested)
-        and field != geojson_geometry
+        and (geojson_geometry is None or field not in GEOMETRY_FIELDS)
     ]
     if score_sql is not None:
         pairs.insert(2, ("_score", score_sql))
@@ -1060,7 +1046,8 @@ def list_commune_entities(
     )
     if nom_recherche is None:
         columns = commune_json_columns(list_properties, config)
-        query = f"SELECT {', '.join(columns)} FROM communes{where} ORDER BY code_insee"
+        order_by = ", ".join(config.list_order_by)
+        query = f"SELECT {', '.join(columns)} FROM communes{where} ORDER BY {order_by}"
         if limit is not None or offset:
             # SQLite : LIMIT avant OFFSET, et OFFSET exige LIMIT (-1 = sans limite).
             query += " LIMIT :limit OFFSET :offset"
@@ -1072,7 +1059,8 @@ def list_commune_entities(
         rows = db.execute(
             text(
                 f"SELECT {row_json_sql} FROM ({query}) AS c"
-                f"{commune_json_join_sql(config)} ORDER BY c.code_insee"
+                f"{commune_json_join_sql(config)} ORDER BY "
+                + ", ".join(f"c.{column}" for column in config.list_order_by)
             ),
             params,
         ).fetchall()
@@ -1106,6 +1094,14 @@ class CommuneGeometry(str, Enum):
     centre = "centre"
     contour = "contour"
     mairie = "mairie"
+    bbox = "bbox"
+
+
+class CommuneAssocieeDelegueeGeometry(str, Enum):
+    """Comme CommuneGeometry, sans mairie (aucune mairie pour COMA / COMD)."""
+
+    centre = "centre"
+    contour = "contour"
     bbox = "bbox"
 
 
@@ -1168,11 +1164,18 @@ def get_commune_fields(
         return []
 
     valid_fields: dict[str, Any] = {field.value: field for field in CommuneField}
-    # Champs hors CommuneField, contrôlés ensuite par resolve_commune_field_lists
-    # (400 si l'endpoint ne les propose pas).
+    # Champs hors CommuneField, triés ensuite par resolve_commune_field_lists
+    # (ignorés si l'endpoint ne les propose pas).
     valid_fields.update({field: field for field in COMMUNE_EXTRA_FIELDS})
 
-    return [valid_fields[field] for field in fields if field in valid_fields]
+    # Comme l'API historique : champs inconnus ignorés ; s'il n'en reste
+    # aucun, nom et code seulement (fields vide : champs par défaut).
+    if not any(field.strip() for field in fields):
+        return []
+    return [valid_fields[field] for field in fields if field in valid_fields] or [
+        CommuneField.nom,
+        CommuneField.code,
+    ]
 
 
 def normalize_commune_fields(
@@ -1191,18 +1194,15 @@ def normalize_commune_associees_deleguees_fields(
     return list(fields)
 
 
-COMMUNES_ASSOCIEES_FIELDS_PARAM = Query(
-    default=[
-        CommuneAssocieeDelegueeField.nom,
-        CommuneAssocieeDelegueeField.code,
-        CommuneAssocieeDelegueeField.type,
-        CommuneAssocieeDelegueeField.chefLieu,
-        CommuneAssocieeDelegueeField.codeEpci,
-        CommuneAssocieeDelegueeField.codeDepartement,
-        CommuneAssocieeDelegueeField.codeRegion,
-    ],
-    description="Liste des champs à inclure, séparés par des virgules",
-)
+COMMUNES_ASSOCIEES_DEFAULT_FIELDS = [
+    CommuneAssocieeDelegueeField.nom,
+    CommuneAssocieeDelegueeField.code,
+    CommuneAssocieeDelegueeField.type,
+    CommuneAssocieeDelegueeField.chefLieu,
+    CommuneAssocieeDelegueeField.codeEpci,
+    CommuneAssocieeDelegueeField.codeDepartement,
+    CommuneAssocieeDelegueeField.codeRegion,
+]
 
 COMMUNE_LIST_PARAMS = {
     "nom": Query(None, description="Recherche par nom (partiel, normalisé)"),
@@ -1262,14 +1262,6 @@ COMMUNE_LIST_PARAMS = {
     "ancienCode": Query(
         None,
         description="Code INSEE ancien de la commune",
-    ),
-    "format": Query(
-        Format.json,
-        description="Format de réponse attendu",
-    ),
-    "geometry": Query(
-        CommuneGeometry.centre,
-        description="Géométrie à utiliser pour la sortie géographique",
     ),
     "type": Query(
         ["commune-actuelle"],

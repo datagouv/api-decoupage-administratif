@@ -35,7 +35,8 @@ def test_groupement_by_code(get_json):
     # Used to answer 500 (arguments passed in the wrong order).
     body = get_json(f"/groupement_collectivites_territoriales/{SMTD}?fields=population")
     assert body["code"] == SMTD
-    assert body["population"] == 221911.0
+    assert body["population"] == 221911
+    assert isinstance(body["population"], int)
 
 
 @pytest.mark.parametrize(
@@ -64,9 +65,10 @@ def test_by_code_geojson_geometry(get_json, base, geometry, types):
     assert set(with_fields["properties"]) == {"nom", "code", "population"}
 
 
-def test_by_code_geojson_unknown_geometry(api_get):
-    assert (
-        api_get(f"/epcis/{GRAND_PARIS}?format=geojson&geometry=foo").status_code == 400
+def test_by_code_geojson_unknown_geometry(get_json):
+    # Unknown geometry: centre, the default, like the legacy API.
+    assert get_json(f"/epcis/{GRAND_PARIS}?format=geojson&geometry=foo") == get_json(
+        f"/epcis/{GRAND_PARIS}?format=geojson"
     )
 
 
@@ -124,3 +126,25 @@ def test_groupements_type_with_departement(get_json):
     body = get_json(f"{GROUPEMENTS}?type=CA,METRO&codeDepartement=13&fields=type")
     assert {g["type"] for g in body} == {"CA", "METRO"}
     assert "200054807" in codes(body)  # Métropole d'Aix-Marseille-Provence
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "/epcis?fields=code,population",
+        f"/epcis/{GRAND_PARIS}?fields=population",
+        "/groupement_collectivites_territoriales?fields=code,population",
+        f"/groupement_collectivites_territoriales/{SMTD}?fields=population",
+    ],
+)
+def test_population_is_integer(get_json, url):
+    # As in the legacy API: an integer in JSON and in GeoJSON properties
+    # (stored as INTEGER by build_data/7_load_into_spatialite.py).
+    for fmt in ("json", "geojson"):
+        body = get_json(f"{url}&format={fmt}")
+        if fmt == "geojson":
+            items = [f["properties"] for f in body.get("features", [body])]
+        else:
+            items = body if isinstance(body, list) else [body]
+        values = [item["population"] for item in items]
+        assert values and all(type(v) is int for v in values), (fmt, values[:3])

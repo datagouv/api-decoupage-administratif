@@ -14,10 +14,14 @@ from sqlalchemy.orm import Session
 from app.nom_search import NOM_SEARCH_CANDIDATE_LIMIT, nom_search_sql_clause
 from app.normalize_string import normalize_string
 from app.sql_json import (
+    EMPTY_FEATURE_COLLECTION,
+    GEOMETRY_FIELDS,
     RANKED_SCORE_SQL,
+    enum_value,
     geojson_column_sql,
-    json_array_text,
+    json_list_or_features_text,
     json_object_sql,
+    keep_known_fields,
     rank_by_nom,
     ranked_json_rows,
 )
@@ -65,14 +69,20 @@ def departement_json_fields(fields: Optional[list[str]]) -> set[str]:
     return {"nom", "code"} | set(fields)
 
 
-def departement_json_columns(api_fields: set[str], geojson: bool = False) -> str:
-    """Colonnes de la sous-requête « c » pour ces champs."""
+def departement_json_columns(
+    api_fields: set[str], geometry: Optional[str] = None
+) -> str:
+    """Colonnes de la sous-requête « c » pour ces champs (et la géométrie
+    GeoJSON : centre, contour ou bbox)."""
     columns = ["code_departement", "nom"]
-    for field in DEPARTEMENT_FIELD_JSON_SQL:
+    wanted = [field for field in DEPARTEMENT_FIELD_JSON_SQL if field in api_fields]
+    if geometry is not None:
+        wanted.append(geometry)
+    for field in wanted:
         column = DEPARTEMENT_API_TO_SQL[field]
-        if field in api_fields and column not in columns:
+        if column not in columns:
             columns.append(column)
-    if (geojson or "contour" in api_fields) and "geometry_geojson" not in columns:
+    if "contour" in api_fields and "geometry_geojson" not in columns:
         columns.append("geometry_geojson")
     return ", ".join(columns)
 
@@ -81,35 +91,29 @@ def departement_json_select_sql(
     api_fields: set[str],
     *,
     score_sql: Optional[str] = None,
-    geojson: bool = False,
+    geometry: Optional[str] = None,
 ) -> str:
-    """Objet département en JSON (Feature avec le contour si geojson)."""
+    """
+    Objet département en JSON ; si geometry, Feature GeoJSON dont la
+    géométrie est cette colonne (centre, contour ou bbox). Aucun champ géométrique dans les
+    propriétés d'une Feature (GEOMETRY_FIELDS).
+    """
     pairs = [
         (field, sql)
         for field, sql in DEPARTEMENT_FIELD_JSON_SQL.items()
-        if field in api_fields
+        if field in api_fields and (geometry is None or field not in GEOMETRY_FIELDS)
     ]
     if score_sql is not None:
         # _score après nom, code et codeRegion (ordre du schéma).
         position = sum(1 for key, _ in pairs if key in ("nom", "code", "codeRegion"))
         pairs.insert(position, ("_score", score_sql))
     properties_sql = json_object_sql(pairs, omit_when={"contour": NO_GEOMETRY_SQL})
-    if not geojson:
+    if geometry is None:
         return properties_sql
     return (
         f"json_object('type', 'Feature', 'properties', {properties_sql}, "
-        f"'geometry', {geojson_column_sql('geometry_geojson')})"
+        f"'geometry', {DEPARTEMENT_FIELD_JSON_SQL[geometry]})"
     )
-
-
-def validate_departement_fields(fields: Optional[list[str]]) -> None:
-    """400 si un champ demandé n'existe pas pour les départements."""
-    for field in fields or []:
-        if field not in DEPARTEMENT_API_TO_SQL:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Le champ '{field}' n'est pas reconnu pour les départements.",
-            )
 
 
 def departement_exists(db: Session, code: str) -> bool:
@@ -134,16 +138,20 @@ def list_departement_entities(
     offset: int = 0,
 ) -> str:
     """
-    Liste des départements : JSON de la réponse, construit par SQLite. Tri
-    par code ; recherche par nom : par score décroissant puis code, avec
-    _score.
+    Liste des départements : JSON de la réponse (FeatureCollection si
+    geojson, géométrie selon geometry, centre par défaut), construit par
+    SQLite. Tri par code ; recherche par nom : par score décroissant puis
+    code, avec _score.
     """
+    geojson_geometry = (
+        (enum_value(geometry) or "centre") if enum_value(format) == "geojson" else None
+    )
     nom_query = None
     if nom is not None:
         nom_query = normalize_string(nom)
         if not nom_query:
-            return "[]"
-    validate_departement_fields(fields)
+            return EMPTY_FEATURE_COLLECTION if geojson_geometry else "[]"
+    fields = keep_known_fields(fields, DEPARTEMENT_API_TO_SQL)
 
     params: dict = {}
     where = " WHERE 1=1"
@@ -158,7 +166,8 @@ def list_departement_entities(
         params["code_departement"] = code
 
     api_fields = departement_json_fields(fields)
-    columns = departement_json_columns(api_fields)
+    columns = departement_json_columns(api_fields, geojson_geometry)
+    geojson = geojson_geometry is not None
     if nom_query is None:
         source = f"SELECT {columns} FROM departements{where} ORDER BY code_departement"
         if limit is not None or offset:
@@ -166,14 +175,16 @@ def list_departement_entities(
             source += " LIMIT :limit OFFSET :offset"
             params["limit"] = limit if limit is not None else -1
             params["offset"] = offset
-        row_json_sql = departement_json_select_sql(api_fields)
+        row_json_sql = departement_json_select_sql(
+            api_fields, geometry=geojson_geometry
+        )
         rows = db.execute(
             text(
                 f"SELECT {row_json_sql} FROM ({source}) AS c ORDER BY c.code_departement"
             ),
             params,
         ).fetchall()
-        return json_array_text(rows)
+        return json_list_or_features_text(rows, geojson)
 
     where_nom = where + nom_search_sql_clause(params, nom_query)
     candidates = db.execute(
@@ -191,13 +202,17 @@ def list_departement_entities(
     )
     rows = ranked_json_rows(
         db,
-        departement_json_select_sql(api_fields, score_sql=RANKED_SCORE_SQL),
+        departement_json_select_sql(
+            api_fields,
+            score_sql=RANKED_SCORE_SQL,
+            geometry=geojson_geometry,
+        ),
         f"SELECT {columns} FROM departements{where}",
         "code_departement",
         ranked,
         params,
     )
-    return json_array_text(rows)
+    return json_list_or_features_text(rows, geojson)
 
 
 def get_departement_entity_by_code(
@@ -205,16 +220,20 @@ def get_departement_entity_by_code(
     fields: Optional[list[str]],
     format: Literal["json", "geojson"],
     db: Session,
+    geometry: Optional[str] = None,
 ) -> str:
-    """Département par code : JSON (objet, ou Feature avec le contour si
-    geojson) construit par SQLite."""
-    validate_departement_fields(fields)
+    """Département par code : JSON (objet, ou Feature si geojson, géométrie
+    selon geometry, centre par défaut) construit par SQLite."""
+    fields = keep_known_fields(fields, DEPARTEMENT_API_TO_SQL)
     api_fields = departement_json_fields(fields)
-    geojson = format == "geojson"
+    geojson_geometry = (
+        (enum_value(geometry) or "centre") if enum_value(format) == "geojson" else None
+    )
+    row_json_sql = departement_json_select_sql(api_fields, geometry=geojson_geometry)
     row = db.execute(
         text(
-            f"SELECT {departement_json_select_sql(api_fields, geojson=geojson)} "
-            f"FROM (SELECT {departement_json_columns(api_fields, geojson)} "
+            f"SELECT {row_json_sql} "
+            f"FROM (SELECT {departement_json_columns(api_fields, geojson_geometry)} "
             "FROM departements WHERE code_departement = :code LIMIT 1) AS c"
         ),
         {"code": code},
@@ -248,14 +267,6 @@ DEPARTEMENT_LIST_PARAMS = {
     "fields": Query(
         None,
         description="Liste des champs à inclure, séparés par des virgules",
-    ),
-    "format": Query(
-        Format.json,
-        description="Format de réponse attendu",
-    ),
-    "geometry": Query(
-        DepartementGeometry.centre,
-        description="Géométrie à utiliser pour la sortie géographique",
     ),
     "limit": Query(
         None,

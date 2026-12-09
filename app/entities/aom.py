@@ -15,10 +15,14 @@ from app.entities.intercommunalites import parse_communes_code
 from app.nom_search import NOM_SEARCH_CANDIDATE_LIMIT, nom_search_sql_clause
 from app.normalize_string import normalize_string
 from app.sql_json import (
+    EMPTY_FEATURE_COLLECTION,
+    GEOMETRY_FIELDS,
     RANKED_SCORE_SQL,
+    enum_value,
     geojson_column_sql,
-    json_array_text,
+    json_list_or_features_text,
     json_object_sql,
+    keep_known_fields,
     rank_by_nom,
     ranked_json_rows,
 )
@@ -41,16 +45,7 @@ AOM_API_TO_SQL = {
     "surface": "geometry_geojson",
 }
 AOM_COMPUTED_FIELDS = frozenset({"codesDepartements", "codesRegions"})
-
-
-def validate_aom_fields(fields: Optional[list[str]]) -> None:
-    """400 si un champ demandé n'existe pas pour les AOM."""
-    for field in fields or []:
-        if field not in AOM_API_TO_SQL and field not in AOM_COMPUTED_FIELDS:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Le champ '{field}' n'est pas reconnu pour les AOM.",
-            )
+AOM_KNOWN_FIELDS = AOM_COMPUTED_FIELDS | set(AOM_API_TO_SQL)
 
 
 def _admin_codes_sql(column: str) -> str:
@@ -98,7 +93,9 @@ def aom_json_fields(fields: Optional[list[str]]) -> set[str]:
     return {"nom", "code"} | set(fields)
 
 
-def aom_json_columns(api_fields: set[str], *, geojson: bool = False) -> str:
+def aom_json_columns(api_fields: set[str], *, geometry: Optional[str] = None) -> str:
+    """Colonnes de la sous-requête « c » pour ces champs (et la géométrie
+    GeoJSON : centre, contour ou bbox)."""
     columns = ["siren", "nom"]
     wanted = [
         col
@@ -106,8 +103,8 @@ def aom_json_columns(api_fields: set[str], *, geojson: bool = False) -> str:
         if f in api_fields
         for col in AOM_FIELD_COLUMNS.get(f, ())
     ]
-    if geojson:
-        wanted.append("geometry_geojson")
+    if geometry is not None:
+        wanted.extend(AOM_FIELD_COLUMNS[geometry])
     for column in wanted:
         if column not in columns:
             columns.append(column)
@@ -118,19 +115,27 @@ def aom_json_select_sql(
     api_fields: set[str],
     *,
     score_sql: Optional[str] = None,
-    geojson: bool = False,
+    geometry: Optional[str] = None,
 ) -> str:
-    """Objet AOM en JSON ; si geojson, Feature dont la géométrie est le contour."""
-    pairs = [(f, sql) for f, sql in AOM_FIELD_JSON_SQL.items() if f in api_fields]
+    """
+    Objet AOM en JSON ; si geometry, Feature GeoJSON dont la géométrie est
+    cette colonne (centre, contour ou bbox). Aucun champ géométrique dans les
+    propriétés d'une Feature (GEOMETRY_FIELDS).
+    """
+    pairs = [
+        (f, sql)
+        for f, sql in AOM_FIELD_JSON_SQL.items()
+        if f in api_fields and (geometry is None or f not in GEOMETRY_FIELDS)
+    ]
     if score_sql is not None:
         pairs.insert(2, ("_score", score_sql))
     no_geometry = {key: AOM_NO_GEOMETRY_SQL for key in ("contour", "centre", "bbox")}
     properties_sql = json_object_sql(pairs, omit_when=no_geometry)
-    if not geojson:
+    if geometry is None:
         return properties_sql
     return (
         f"json_object('type', 'Feature', 'properties', {properties_sql}, "
-        f"'geometry', {AOM_FIELD_JSON_SQL['contour']})"
+        f"'geometry', {AOM_FIELD_JSON_SQL[geometry]})"
     )
 
 
@@ -145,22 +150,28 @@ def list_aom_entities(
     offset: int = 0,
 ) -> str:
     """
-    Liste des AOM : JSON de la réponse (liste, même si format=geojson),
-    construit par SQLite. Tri par nom ; recherche par nom : par score
-    décroissant puis SIREN, avec _score.
+    Liste des AOM : JSON de la réponse (FeatureCollection si geojson,
+    géométrie selon geometry, centre par défaut), construit par SQLite. Tri
+    par nom ; recherche par nom : par score décroissant puis SIREN, avec
+    _score.
     """
+    geojson_geometry = (
+        (enum_value(geometry) or "centre") if enum_value(format) == "geojson" else None
+    )
     nom_query = None
     if nom is not None:
         nom_query = normalize_string(nom)
         if not nom_query:
-            return "[]"
-    validate_aom_fields(fields)
+            return EMPTY_FEATURE_COLLECTION if geojson_geometry else "[]"
+    fields = keep_known_fields(fields, AOM_KNOWN_FIELDS)
     api_fields = aom_json_fields(fields)
-    columns = aom_json_columns(api_fields)
+    columns = aom_json_columns(api_fields, geometry=geojson_geometry)
+    geojson = geojson_geometry is not None
     params: dict = {}
     if nom_query is None:
+        row_json_sql = aom_json_select_sql(api_fields, geometry=geojson_geometry)
         query = (
-            f"SELECT {aom_json_select_sql(api_fields)} "
+            f"SELECT {row_json_sql} "
             f"FROM (SELECT {columns} FROM aom) AS c ORDER BY c.nom"
         )
         if limit is not None or offset:
@@ -168,7 +179,8 @@ def list_aom_entities(
             query += " LIMIT :limit OFFSET :offset"
             params["limit"] = limit if limit is not None else -1
             params["offset"] = offset
-        return json_array_text(db.execute(text(query), params).fetchall())
+        rows = db.execute(text(query), params).fetchall()
+        return json_list_or_features_text(rows, geojson)
     where = " WHERE 1=1"
     candidates = db.execute(
         text(
@@ -185,13 +197,17 @@ def list_aom_entities(
     )
     rows = ranked_json_rows(
         db,
-        aom_json_select_sql(api_fields, score_sql=RANKED_SCORE_SQL),
+        aom_json_select_sql(
+            api_fields,
+            score_sql=RANKED_SCORE_SQL,
+            geometry=geojson_geometry,
+        ),
         f"SELECT {columns} FROM aom{where}",
         "siren",
         ranked,
         {},
     )
-    return json_array_text(rows)
+    return json_list_or_features_text(rows, geojson)
 
 
 def get_aom_entity_by_code(
@@ -199,16 +215,20 @@ def get_aom_entity_by_code(
     fields: Optional[list[str]],
     format: Literal["json", "geojson"],
     db: Session,
+    geometry: Optional[str] = None,
 ) -> str:
-    """AOM par code : JSON (objet, ou Feature avec le contour si geojson)
-    construit par SQLite."""
-    validate_aom_fields(fields)
+    """AOM par code : JSON (objet, ou Feature si geojson, géométrie selon
+    geometry, centre par défaut) construit par SQLite."""
+    fields = keep_known_fields(fields, AOM_KNOWN_FIELDS)
     api_fields = aom_json_fields(fields)
-    geojson = format == "geojson"
+    geojson_geometry = (
+        (enum_value(geometry) or "centre") if enum_value(format) == "geojson" else None
+    )
+    row_json_sql = aom_json_select_sql(api_fields, geometry=geojson_geometry)
     row = db.execute(
         text(
-            f"SELECT {aom_json_select_sql(api_fields, geojson=geojson)} "
-            f"FROM (SELECT {aom_json_columns(api_fields, geojson=geojson)} "
+            f"SELECT {row_json_sql} "
+            f"FROM (SELECT {aom_json_columns(api_fields, geometry=geojson_geometry)} "
             "FROM aom WHERE siren = :code LIMIT 1) AS c"
         ),
         {"code": code},
@@ -283,14 +303,6 @@ AOM_LIST_PARAMS = {
         ge=1,
         le=1000,
         description="Nombre maximum de résultats (optionnel)",
-    ),
-    "format": Query(
-        Format.json,
-        description="Format de réponse attendu",
-    ),
-    "geometry": Query(
-        AomGeometry.centre,
-        description="Géométrie à utiliser pour la sortie géographique",
     ),
     "offset": Query(0, ge=0, description="Offset pour la pagination"),
 }
