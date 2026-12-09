@@ -26,7 +26,7 @@ scanner was run, and the Docker image was not built.
 | 9 | No vulnerability scanning | 4: supply chain | Handled (uncommitted): `security_scan.sh` (pip-audit + osv-scanner, locks and image), pre-commit hooks, weekly GitHub Actions job |
 | 10 | The runtime image doesn't match the code | 4: supply chain | Handled (uncommitted): monitor imported only when enabled; compose uses the main `Dockerfile` |
 | 11 | The container runs with too many privileges and too much trust | 5: container | Handled (uncommitted): non-root API, base images pinned by digest, read-only containers without capabilities in compose |
-| 12 | Exposure settings are left at their defaults | 5: container | Partly handled (uncommitted): proxy headers trusted from nginx only; CORS `*` (API and nginx) and HEAD support, as in the legacy API (`HEAD-PREFLY.md`) |
+| 12 | Exposure settings are left at their defaults | 5: container | Handled (uncommitted): public docs confirmed as deliberate; proxy headers trusted from nginx only; CORS `*` and HEAD support (`HEAD-PREFLY.md`) |
 
 Suggested order: 1–3, then 4, then 8–10, then 11, then 6, 7 and 12.
 
@@ -434,8 +434,14 @@ then osv-scanner on the API's Docker image.
 
 ### 12. Exposure settings are left at their defaults
 
-- **Docs:** `/docs` and `/openapi.json` are public. Acceptable for a public API,
-  as long as it's a deliberate choice.
+- **Docs (decided 2026-12-09: public, deliberately):** `/docs` (Swagger UI),
+  `/redoc` and `/openapi.json` stay public, as FastAPI's defaults: it's a
+  public API, and the schema only describes the public endpoints. They go
+  through nginx like the rest (cache, CORS, limits). Note: `/docs` and
+  `/redoc` load their JavaScript and CSS from the jsDelivr CDN at a floating
+  major version (`swagger-ui-dist@5`), so a compromised or changed CDN file
+  would run in visitors' browsers on the API's origin. Serving these files
+  from the API (pinned) would remove that dependency, if wanted later.
 - **Proxies (handled, uncommitted):** in compose, uvicorn trusts the
   `X-Forwarded-*` headers (`FORWARDED_ALLOW_IPS`), which is safe because only
   nginx can reach the API; nginx limits per client IP.
