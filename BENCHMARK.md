@@ -117,7 +117,7 @@ These 213 URLs return 200 on both APIs, but with answers of different sizes, so 
 
 31 URLs have a different status on each API, or a 404 on both (typos in the URLs, such as `/epci/…`). The ones that matter:
 
-- **`/epcis?format=geojson`:** legacy answers 400, current answers 200 in 0.19 s. That's decision 3 in `difference_legacy.md`.
+- **`/epcis?format=geojson`:** legacy answers 400, current answers 200 in 0.19 s. That's decision 3 in `DIFFERENCE_LEGACY.md`.
 - **`/communes_associees_deleguees?format=geojson`:** legacy answers 400, current answers 200 in 72 ms.
 - **`/communes?lat=abc&lon=1` and `/communes?type=arrondissement-municipa`:** legacy answers 200, current answers 422.
 - **`lat`/`lon` searches with no match:** legacy answers 200 with `[]`, current answers 404.
