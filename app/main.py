@@ -659,11 +659,9 @@ def list_departements(
 )
 def list_departement_communes(
     code: CodePath,
-    nom: Optional[str] = COMMUNE_LIST_PARAMS["nom"],
     codePostal: Optional[str] = COMMUNE_LIST_PARAMS["codePostal"],
     codeRegion: Optional[str] = COMMUNE_LIST_PARAMS["codeRegion"],
     fields: Optional[list[CommuneField]] = Depends(get_commune_fields),
-    boost: Optional[str] = COMMUNE_LIST_PARAMS["boost"],
     limit: Optional[int] = COMMUNE_LIST_PARAMS["limit"],
     offset: int = COMMUNE_LIST_PARAMS["offset"],
     format: FormatOrJson = Format.json,
@@ -671,7 +669,9 @@ def list_departement_communes(
     db: Session = Depends(get_db),
 ):
     """
-    Communes du département (type **COM**), mêmes propriétés et filtres que `GET /communes`.
+    Communes du département (type **COM**), mêmes propriétés et filtres que `GET /communes`,
+    sans recherche par nom : `nom` et `boost` sont ignorés (comme sur les listes
+    imbriquées de l'API historique).
     """
     try:
         if not departement_exists(db, code):
@@ -682,12 +682,10 @@ def list_departement_communes(
         content = list_commune_entities(
             db,
             COMMUNES_CONFIG,
-            nom=nom,
             code_postal=codePostal,
             code_departement=code,
             region=codeRegion,
             fields=normalize_commune_fields(fields),
-            boost=boost,
             limit=limit,
             offset=offset,
             format=format,
@@ -795,7 +793,6 @@ def list_regions(
 )
 def list_region_departements(
     code: CodePath,
-    nom: Optional[str] = DEPARTEMENT_LIST_PARAMS["nom"],
     fields: Optional[list[str]] = DEPARTEMENT_LIST_PARAMS["fields"],
     limit: Optional[int] = DEPARTEMENT_LIST_PARAMS["limit"],
     offset: int = DEPARTEMENT_LIST_PARAMS["offset"],
@@ -805,6 +802,7 @@ def list_region_departements(
 ):
     """
     Départements de la région. Par défaut : **nom**, **code**, **codeRegion**.
+    Sans recherche par nom : `nom` est ignoré (comme l'API historique).
     """
     try:
         if not region_exists(db, code):
@@ -814,7 +812,6 @@ def list_region_departements(
             )
         content = list_departement_entities(
             db,
-            nom=nom,
             region=code,
             fields=fields,
             limit=limit,
@@ -842,11 +839,9 @@ def list_region_departements(
 )
 def list_region_communes(
     code: CodePath,
-    nom: Optional[str] = COMMUNE_LIST_PARAMS["nom"],
     codePostal: Optional[str] = COMMUNE_LIST_PARAMS["codePostal"],
     codeDepartement: Optional[str] = COMMUNE_LIST_PARAMS["codeDepartement"],
     fields: Optional[list[CommuneField]] = Depends(get_commune_fields),
-    boost: Optional[str] = COMMUNE_LIST_PARAMS["boost"],
     limit: Optional[int] = COMMUNE_LIST_PARAMS["limit"],
     offset: int = COMMUNE_LIST_PARAMS["offset"],
     format: FormatOrJson = Format.json,
@@ -854,7 +849,9 @@ def list_region_communes(
     db: Session = Depends(get_db),
 ):
     """
-    Communes de la région (type **COM**), mêmes propriétés et filtres que `GET /communes`.
+    Communes de la région (type **COM**), mêmes propriétés et filtres que `GET /communes`,
+    sans recherche par nom : `nom` et `boost` sont ignorés (comme sur les listes
+    imbriquées de l'API historique).
     """
     try:
         if not region_exists(db, code):
@@ -866,12 +863,10 @@ def list_region_communes(
         content = list_commune_entities(
             db,
             COMMUNES_CONFIG,
-            nom=nom,
             code_postal=codePostal,
             code_departement=dep_code,
             region=code,
             fields=normalize_commune_fields(fields),
-            boost=boost,
             limit=limit,
             offset=offset,
             format=format,
@@ -988,10 +983,8 @@ def list_epcis(
 )
 def list_epci_communes(
     code: CodePath,
-    nom: Optional[str] = COMMUNE_LIST_PARAMS["nom"],
     codePostal: Optional[str] = COMMUNE_LIST_PARAMS["codePostal"],
     fields: Optional[list[CommuneField]] = Depends(get_commune_fields),
-    boost: Optional[str] = COMMUNE_LIST_PARAMS["boost"],
     limit: Optional[int] = COMMUNE_LIST_PARAMS["limit"],
     offset: int = COMMUNE_LIST_PARAMS["offset"],
     format: FormatOrJson = Format.json,
@@ -999,7 +992,9 @@ def list_epci_communes(
     db: Session = Depends(get_db),
 ):
     """
-    Communes membres de l'EPCI (type **COM**), mêmes propriétés et filtres que `GET /communes`.
+    Communes membres de l'EPCI (type **COM**), mêmes propriétés et filtres que `GET /communes`,
+    sans recherche par nom : `nom` et `boost` sont ignorés (comme sur les listes
+    imbriquées de l'API historique).
     Champ **competences** (`fields=competences`) : compétences OUI depuis **interco_commune**.
     """
     try:
@@ -1007,12 +1002,10 @@ def list_epci_communes(
         content = list_commune_entities(
             db,
             COMMUNES_CONFIG,
-            nom=nom,
             code_postal=codePostal,
             commune_codes=commune_codes,
             interco_code=code,
             fields=normalize_commune_fields(fields),
-            boost=boost,
             limit=limit,
             offset=offset,
             format=format,
@@ -1127,10 +1120,8 @@ def list_intercommunalites(
 )
 def list_groupement_communes(
     code: CodePath,
-    nom: Optional[str] = COMMUNE_LIST_PARAMS["nom"],
     codePostal: Optional[str] = COMMUNE_LIST_PARAMS["codePostal"],
     fields: Optional[list[CommuneField]] = Depends(get_commune_fields),
-    boost: Optional[str] = COMMUNE_LIST_PARAMS["boost"],
     limit: Optional[int] = COMMUNE_LIST_PARAMS["limit"],
     offset: int = COMMUNE_LIST_PARAMS["offset"],
     format: FormatOrJson = Format.json,
@@ -1139,7 +1130,9 @@ def list_groupement_communes(
 ):
     """
     Communes liées au groupement via **interco_commune** (type **COM**),
-    mêmes propriétés et filtres que `GET /communes`.
+    mêmes propriétés et filtres que `GET /communes`,
+    sans recherche par nom : `nom` et `boost` sont ignorés (comme sur les listes
+    imbriquées de l'API historique).
     Champ **competences** (`fields=competences`) : compétences OUI depuis **interco_commune**.
     """
     try:
@@ -1147,12 +1140,10 @@ def list_groupement_communes(
         content = list_commune_entities(
             db,
             COMMUNES_CONFIG,
-            nom=nom,
             code_postal=codePostal,
             commune_codes=commune_codes,
             interco_code=code,
             fields=normalize_commune_fields(fields),
-            boost=boost,
             limit=limit,
             offset=offset,
             format=format,
@@ -1263,12 +1254,10 @@ def list_aom(
 )
 def list_aom_communes(
     code: CodePath,
-    nom: Optional[str] = COMMUNE_LIST_PARAMS["nom"],
     codePostal: Optional[str] = COMMUNE_LIST_PARAMS["codePostal"],
     codeDepartement: Optional[str] = COMMUNE_LIST_PARAMS["codeDepartement"],
     codeRegion: Optional[str] = COMMUNE_LIST_PARAMS["codeRegion"],
     fields: Optional[list[CommuneField]] = Depends(get_commune_fields),
-    boost: Optional[str] = COMMUNE_LIST_PARAMS["boost"],
     limit: Optional[int] = COMMUNE_LIST_PARAMS["limit"],
     offset: int = COMMUNE_LIST_PARAMS["offset"],
     format: FormatOrJson = Format.json,
@@ -1276,7 +1265,9 @@ def list_aom_communes(
     db: Session = Depends(get_db),
 ):
     """
-    Communes membres de l'AOM (type **COM**), mêmes propriétés et filtres que `GET /communes`.
+    Communes membres de l'AOM (type **COM**), mêmes propriétés et filtres que `GET /communes`,
+    sans recherche par nom : `nom` et `boost` sont ignorés (comme sur les listes
+    imbriquées de l'API historique).
     """
     try:
         commune_codes = get_aom_commune_codes(db, code)
@@ -1284,13 +1275,11 @@ def list_aom_communes(
         content = list_commune_entities(
             db,
             COMMUNES_CONFIG,
-            nom=nom,
             code_postal=codePostal,
             code_departement=dep_code,
             region=codeRegion,
             commune_codes=commune_codes,
             fields=normalize_commune_fields(fields),
-            boost=boost,
             limit=limit,
             offset=offset,
             format=format,

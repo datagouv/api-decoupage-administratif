@@ -150,7 +150,7 @@ def test_list_json_ignores_geometry(get_json, aom_code, path, geometries):
         "/communes_associees_deleguees?nom=arbignieu",
         "/departements?nom=corse",
         "/regions?nom=corse",
-        "/regions/94/departements?nom=corse",
+        "/departements?nom=corse&codeRegion=94",
         "/groupement_collectivites_territoriales?nom=marseille",
         "/aom?nom=lyon",
     ],

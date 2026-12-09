@@ -6,6 +6,8 @@
   ranked by _score (legacy scoring, see tests/test_nom_score.py).
 - Without limit: at most 50 results.
 - With lat and lon: nom is ignored.
+- Nested lists (/departements/{code}/communes...) have no nom search: nom
+  and boost are ignored, as on the legacy API.
 """
 
 import pytest
@@ -18,8 +20,15 @@ NOM_LISTS = [
     "/epcis",
     "/aom",
     "/groupement_collectivites_territoriales",
+]
+
+NESTED_LISTS = [
     "/departements/62/communes",
     "/regions/53/departements",
+    "/regions/53/communes",
+    "/epcis/200046977/communes",
+    "/groupement_collectivites_territoriales/200046977/communes",
+    "/aom/200041630/communes",
 ]
 
 
@@ -38,13 +47,22 @@ def test_nom_without_letter_is_400(api_get, path, nom):
         ("/communes?nom=Y", ["80829"]),
         ("/communes?nom=O%C3%B4", ["31404"]),  # Oô
         ("/communes?nom=sa", []),
-        ("/departements/76/communes?nom=eu", ["76255"]),
         ("/communes_associees_deleguees?nom=fa", ["11131"]),
         ("/departements?nom=ai", []),
     ],
 )
 def test_short_nom_is_exact_match(get_json, url, expected_codes):
     assert [item["code"] for item in get_json(url)] == expected_codes
+
+
+@pytest.mark.parametrize("path", NESTED_LISTS)
+@pytest.mark.parametrize("query", ["nom=saint", "nom=123", "nom=saint&boost=surface"])
+def test_nested_lists_ignore_nom(get_json, path, query):
+    """No nom search on nested lists: the whole list, without _score."""
+    body = get_json(f"{path}?{query}&fields=code")
+    assert body
+    assert body == get_json(f"{path}?fields=code")
+    assert all("_score" not in item for item in body)
 
 
 @pytest.mark.parametrize("nom", ["paris", "eu", "123", "zzzz"])
@@ -63,7 +81,6 @@ def test_nom_is_ignored_with_lat_lon(get_json, nom):
         "/communes_associees_deleguees?nom=saint",
         "/epcis?nom=communaute",
         "/groupement_collectivites_territoriales?nom=syndicat",
-        "/departements/62/communes?nom=saint",
     ],
 )
 def test_nom_default_limit(get_json, url):

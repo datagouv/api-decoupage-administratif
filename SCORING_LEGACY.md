@@ -18,8 +18,8 @@ prototyped the legacy scoring, first in Python, then **in SQL only**.
 - **Kept on purpose** (decisions of 2026-12-09, section 7): the exact name
   comes first whatever the case and accents of the query (legacy: only for
   `paris`, not `Paris`); 1–2 letters match the exact name only; a query
-  without letters is 400; 50 results without `limit`; `nom` filters nested
-  lists; `nom` is ignored with `lat`/`lon`.
+  without letters is 400; 50 results without `limit`; `nom` is ignored with
+  `lat`/`lon`. Nested lists ignore `nom`, as in legacy.
 - **Before** (sections 2–4): the API returned a hand-made 0–1 `_score`,
   computed in Python on the first 500 substring matches, with wrong top
   results for frequent words such as `saint` (bug 4.1).
@@ -90,8 +90,8 @@ Until 2026-12-09: `app/nom_search.py` (`nom_match_score`, `nom_search_sql_clause
 ## 3. Side-by-side examples (before the change)
 
 `legacy` / `former`, first results with their `_score`. The current API now
-gives the legacy column, except `Paris` first for `nom=Paris`, `eu` (exact
-match) and the nested list (filtered).
+gives the legacy column, except `Paris` first for `nom=Paris` and `eu`
+(exact match). The nested list ignores `nom` again, as in legacy.
 
 | Query | Legacy | Former |
 |---|---|---|
@@ -270,8 +270,13 @@ from the legacy one on purpose:
 - **1–2 letters:** exact name only (`eu` → Eu; legacy: 65 communes), with the
   legacy score. No letter: 400.
 - **Default limit 50 with `nom`** (legacy has none).
-- **Nested routes** (`/departements/44/communes?nom=…`): `nom` filters and
-  ranks (legacy ignores it).
+- **Nested routes** (`/departements/{code}/communes`,
+  `/regions/{code}/departements`, `/regions/{code}/communes`,
+  `/epcis/{code}/communes`, `/groupement_collectivites_territoriales/{code}/communes`,
+  `/aom/{code}/communes`): no name search. `nom` and `boost` are ignored, as
+  in legacy: the whole list, without `_score`. They first filtered and
+  ranked, but the ranking ran over the whole collection (all the communes of
+  France) before keeping the département's: 43–57 ms for `saint`.
 - **Matching inside words is lost**, as in legacy: `nantes` no longer finds
   Senantes, `saints` no longer finds Saint-Sauveur.
 - **`/groupement_collectivites_territoriales` and `/aom`** have no legacy

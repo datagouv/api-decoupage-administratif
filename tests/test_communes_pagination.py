@@ -32,8 +32,7 @@ def test_commune_list_pages(get_json, url, limit, offset):
 NOM_LISTS = [
     "/communes?nom=saint",
     "/communes?nom=saint&boost=population",
-    "/departements/13/communes?nom=saint",
-    "/regions/94/communes?nom=san",
+    "/communes?nom=san&codeRegion=94",
 ]
 
 

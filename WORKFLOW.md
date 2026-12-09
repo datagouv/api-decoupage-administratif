@@ -398,7 +398,10 @@ Fonctionnement :
     requête, classés comme l’API historique (TF-IDF de lunr, `_score`
     identique), nom exact en tête quelle que soit la casse ;
   - `boost=population` (communes, EPCI) : score × (1 + population / 100000) ;
-  - avec `lat` et `lon` : `nom` est ignoré (la commune au point).
+  - avec `lat` et `lon` : `nom` est ignoré (la commune au point) ;
+  - listes imbriquées (`/departements/{code}/communes`,
+    `/regions/{code}/departements`, `/epcis/{code}/communes`…) : pas de
+    recherche par nom, `nom` et `boost` sont ignorés, comme l’API historique.
 
 ---
 
