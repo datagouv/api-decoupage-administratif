@@ -21,6 +21,16 @@ services:
       - ./data/apigeo.db:/app/data/apigeo.db:ro
       # Décommenter pour le dev hot-reload :
       # - ./app:/app/app
+    # Durcissement (SECURITY.md, point 11) : l'API tourne sans privilèges
+    # (USER 10001 dans le Dockerfile), sur un système de fichiers en lecture
+    # seule ; /tmp en mémoire (PROFILING), sans aucune capability Linux.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     healthcheck:
       # Pas de curl dans l'image de l'API : Python.
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=5)"]
@@ -31,8 +41,9 @@ services:
     restart: unless-stopped
 
   nginx:
-    # Version exacte (SECURITY.md, point 11) ; à mettre à jour volontairement.
-    image: nginx:1.30.8-alpine
+    # Version exacte et digest (SECURITY.md, point 11) ; à mettre à jour
+    # volontairement : docker buildx imagetools inspect nginx:<version>-alpine
+    image: nginx:1.30.8-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
     container_name: apigeo2_nginx
     depends_on:
       api:
@@ -57,6 +68,25 @@ services:
     volumes:
       - ./nginx/templates:/etc/nginx/templates:ro
       - nginx_cache:/var/cache/nginx
+    # Durcissement (SECURITY.md, point 11). nginx démarre en root (écrit sa
+    # configuration depuis le modèle, ouvre le cache) puis ses workers passent
+    # à l'utilisateur nginx : seules les capabilities nécessaires à ce
+    # changement d'utilisateur et aux fichiers du cache sont gardées. Système
+    # de fichiers en lecture seule, sauf la configuration générée, le fichier
+    # PID et /tmp (en mémoire) et le cache (volume).
+    read_only: true
+    tmpfs:
+      - /etc/nginx/conf.d
+      - /run
+      - /tmp
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
     restart: unless-stopped
 
 volumes:

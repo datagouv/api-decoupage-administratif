@@ -23,7 +23,11 @@
 # (docker build --build-arg DATA_VERSION=2026-12-09 .) ou --no-cache.
 
 # trixie : SpatiaLite 5.1 (KNN2, utilisé par /communes?lat=&lon=)
-ARG PYTHON_IMAGE=python:3.13-slim-trixie
+# Épinglée par digest (index multi-architecture) : le tag peut changer entre
+# deux constructions. Les mises à jour Debian arrivent quand même par
+# apt-get upgrade ; pour changer d'image de base, prendre le nouveau digest :
+#   docker buildx imagetools inspect python:3.13-slim-trixie | grep -m1 Digest
+ARG PYTHON_IMAGE=python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 
 # ---------------------------------------------------------------------------
 # Étape 0 : libsqlite3-0 recompilé (SQLITE_MAX_MMAP_SIZE au-delà de 2 Go)
@@ -126,6 +130,15 @@ COPY requirements-api.txt .
 RUN pip install --no-cache-dir --require-hashes -r requirements-api.txt
 
 COPY app ./app
+
+# Utilisateur sans privilèges, UID/GID numériques fixes (vérifiables par
+# runAsNonRoot sous Kubernetes). Le code et les paquets restent à root :
+# l'API ne peut pas les modifier. Elle lit la base (lisible par tous) et
+# n'écrit que dans /tmp (PROFILING).
+RUN groupadd --system --gid 10001 apigeo \
+    && useradd --system --uid 10001 --gid 10001 --no-create-home \
+       --home-dir /nonexistent --shell /usr/sbin/nologin apigeo
+USER 10001:10001
 
 # Processus uvicorn (chacun avec sa boucle d'événements et son pool de
 # threads). uvicorn lit WEB_CONCURRENCY à défaut de --workers : à ajuster au
