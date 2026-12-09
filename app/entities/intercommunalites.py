@@ -30,6 +30,7 @@ from app.sql_json import (
     rank_by_nom,
     ranked_json_rows,
 )
+from app.sql_params import json_code_list_sql, sql_in
 
 INTERCO_DEFAULT_PROPERTIES = ("nom", "siren")
 EPCI_DEFAULT_PROPERTIES = (
@@ -176,11 +177,7 @@ def interco_filter_sql(
 ) -> str:
     clause = ""
     if natures:
-        placeholders = []
-        for i, nature in enumerate(natures):
-            params[f"nature_{i}"] = nature
-            placeholders.append(f":nature_{i}")
-        clause += f" AND nature IN ({', '.join(placeholders)})"
+        clause += sql_in("nature", natures, params, "nature")
     return clause
 
 
@@ -216,11 +213,11 @@ def _interco_where(
         where += " AND siren = :siren"
         params["siren"] = code
     if code_departement:
-        where += " AND departements_code LIKE :code_departement"
-        params["code_departement"] = f'''%"{code_departement.strip()}"%'''
+        where += json_code_list_sql(
+            params, "departements_code", "code_departement", code_departement
+        )
     if code_region:
-        where += " AND regions_code LIKE :code_region"
-        params["code_region"] = f'''%"{code_region.strip()}"%'''
+        where += json_code_list_sql(params, "regions_code", "code_region", code_region)
     return where
 
 

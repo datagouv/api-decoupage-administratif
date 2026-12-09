@@ -11,6 +11,7 @@ from typing import Optional
 from fastapi import HTTPException
 
 from app.normalize_string import normalize_string
+from app.sql_params import like_contains
 
 # Requête normalisée (lettres a-z seulement, voir normalize_string) : en
 # dessous de NOM_MIN_LENGTH lettres, égalité exacte seulement (16 communes ont
@@ -92,7 +93,7 @@ def nom_search_sql_clause(params: dict, nom_recherche: str) -> str:
     if len(nom_recherche) < NOM_MIN_LENGTH:
         params["nom_exact"] = nom_recherche
         return " AND nom_recherche = :nom_exact"
-    params["nom_contains"] = f"%{nom_recherche}%"
+    params["nom_contains"] = like_contains(nom_recherche)
     return " AND nom_recherche LIKE :nom_contains"
 
 

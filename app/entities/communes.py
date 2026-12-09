@@ -28,6 +28,7 @@ from app.sql_json import (
     geojson_column_sql,
     json_object_sql,
 )
+from app.sql_params import code_postal_sql, like_contains, sql_in
 
 match_type_params_with_sql_dict = {
     "arrondissement-municipal": "ARM",
@@ -75,10 +76,9 @@ def locate_commune_row_spatialite(
     filters = config.type_filter_sql(params)
     if nom_recherche is not None:
         filters += " AND nom_recherche LIKE :nom_recherche"
-        params["nom_recherche"] = f"%{nom_recherche}%"
+        params["nom_recherche"] = like_contains(nom_recherche)
     if code_postal:
-        filters += " AND (',' || codes_postaux || ',') LIKE :code_postal_pattern"
-        params["code_postal_pattern"] = f"%,{code_postal.strip()},%"
+        filters += code_postal_sql(params, code_postal)
     if code_departement:
         filters += commune_code_departement_sql(
             params, code_departement, enrich_from_parent=config.enrich_from_parent
@@ -984,10 +984,12 @@ def list_commune_entities(
                 params["type_commune"] = "ARM"
                 where += " AND type_commune = :type_commune"
         else:
-            in_type_param = ",".join(
-                [f"'{match_type_params_with_sql_dict[t]}'" for t in type]
+            where += sql_in(
+                "type_commune",
+                [match_type_params_with_sql_dict[t] for t in type],
+                params,
+                "type_commune",
             )
-            where += f" AND type_commune IN ({in_type_param})"
     else:
         where += config.type_filter_sql(params)
 
@@ -995,12 +997,10 @@ def list_commune_entities(
         params["code_parent"] = code_parent
         where += " AND commune_parente = :code_parent"
     if code_postal:
-        where += " AND (',' || codes_postaux || ',') LIKE :code_postal_pattern"
-        params["code_postal_pattern"] = f"%,{code_postal.strip()},%"
+        where += code_postal_sql(params, code_postal)
 
     if zone and all([z.strip() in ("metro", "drom", "com") for z in zone]):
-        zones = [f"'{z.strip()}'" for z in zone]
-        where += f" AND zone IN ({','.join(zones)})"
+        where += sql_in("zone", [z.strip() for z in zone], params, "zone")
 
     use_parent = config.enrich_from_parent
     if code_departement:
@@ -1013,10 +1013,7 @@ def list_commune_entities(
     if commune_codes is not None:
         if not commune_codes:
             return EMPTY_FEATURE_COLLECTION if format == "geojson" else "[]"
-        placeholders = ", ".join(f":cc_{i}" for i in range(len(commune_codes)))
-        where += f" AND code_insee IN ({placeholders})"
-        for i, commune_code in enumerate(commune_codes):
-            params[f"cc_{i}"] = commune_code
+        where += sql_in("code_insee", commune_codes, params, "cc")
 
     if ancien_code is not None:
         anciens_codes = load_anciens_codes(db)

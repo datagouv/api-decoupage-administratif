@@ -29,6 +29,7 @@ from app.sql_json import (
     rank_by_nom,
     ranked_json_rows,
 )
+from app.sql_params import sql_in
 
 REGION_DEFAULT_PROPERTIES = ("nom", "code_region")
 
@@ -163,8 +164,7 @@ def list_region_entities(
     params: dict = {}
     where = " WHERE 1=1"
     if zone and all([z.strip() in ("metro", "drom", "com") for z in zone]):
-        zones = [f"'{z.strip()}'" for z in zone]
-        where += f" AND zone IN ({','.join(zones)})"
+        where += sql_in("zone", [z.strip() for z in zone], params, "zone")
     if code is not None:
         where += " AND code_region = :code_region"
         params["code_region"] = code
