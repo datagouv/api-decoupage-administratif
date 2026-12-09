@@ -94,7 +94,9 @@ Content after decompression is byte-identical to the uncompressed answer.
 - **Simultaneous connections per IP**: `NGINX_CONN_PER_IP` (20), on all
   requests, then 429. Measured: 40 parallel → 20 × 200, 20 × 429.
 - Only `GET`/`HEAD`, plus CORS preflights (`OPTIONS`) answered by nginx with
-  204; other methods get 403. `server_tokens off`, `client_max_body_size 16k`.
+  204; other methods get 403. `server_tokens off`, `client_max_body_size 16k`,
+  `large_client_header_buffers 4 4k` (URL over 4 KB → 414; SECURITY.md,
+  point 7).
 - **CORS:** `Access-Control-Allow-Origin: *` added by nginx to every answer,
   cached or not, errors included; the API's CORS headers are hidden so a cache
   entry filled without `Origin` still works in browsers. Details in

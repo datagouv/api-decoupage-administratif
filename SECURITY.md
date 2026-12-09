@@ -21,7 +21,7 @@ scanner was run, and the Docker image was not built.
 | 4 | Internal errors are sent to clients | 2: information leak | Handled (uncommitted): generic message + reference to clients, details in the log |
 | 5 | Debug options exist in production code | 2: information leak | Handled (uncommitted): warned at startup, clear error when unavailable, configurable profile path |
 | 6 | SQL built by concatenating strings | 3: SQL | Open (no injection found) |
-| 7 | Little validation of input sizes | 3: input | Partly handled: `nom=` must contain a letter |
+| 7 | Little validation of input sizes | 3: input | Handled (uncommitted): `nom` 500 characters, codes 50, `fields`/`type`/`zone` 50 values, URL 4 KB in nginx; `LIKE` escaping still relies on normalization |
 | 8 | Dependencies aren't pinned | 4: supply chain | Handled (uncommitted): lock files with exact versions and hashes, `--require-hashes` in the Dockerfile |
 | 9 | No vulnerability scanning | 4: supply chain | Handled (uncommitted): `security_scan.sh` (pip-audit + osv-scanner, locks and image), pre-commit hooks, weekly GitHub Actions job |
 | 10 | The runtime image doesn't match the code | 4: supply chain | Handled (uncommitted): monitor imported only when enabled; compose uses the main `Dockerfile` |
@@ -311,6 +311,30 @@ text.
   adds up under the load described in point 1.
 - **Done:** `nom=` must now contain at least one letter, and 1–2 letters use an
   exact match (see point 1).
+
+**Handled (uncommitted), sizes chosen on 2026-12-09** from the data and from
+real URLs (`urls_to_test.txt`: query strings under 160 characters, at most
+9 `fields`):
+
+| Input | Limit | Why | Over the limit |
+|---|---|---|---|
+| `nom` | 500 characters | Longest name in the database: 199 (a syndicat), 45 for a commune | 422 |
+| Codes: `code` (path and query), `codePostal`, `codeDepartement`, `codeRegion`, `codeEpci`, `codeParent`, `siren`, `ancienCode`, `chefLieu`, `boost` | 50 characters | Real codes are 2 to 9 characters; 50 keeps typo URLs such as `code=44109?fields=…` answering `200 []`, as in the legacy API | 422 |
+| `fields`, `type`, `zone` | 50 values | 21 known fields at most; `a,b,c` counts as 3 values | 422 |
+| Request line (URL) | 4 KB in nginx | 20 times the longest real URL; the same buffer caps each header line | 414 (400 for a header line) |
+
+- **Where:** the limits are in `app/input_limits.py`, applied with
+  `max_length` on every `Query`/`Path`, so they're checked before any SQL
+  query and published in the OpenAPI schema (`maxLength`, `maxItems`). nginx:
+  `large_client_header_buffers 4 4k` (default `4 8k`).
+- **Fixed on the way:** `get_commune_fields` had `description=…` as a function
+  argument instead of a `Query` argument, so 7 routes published a useless,
+  unbounded `description` query parameter.
+- **Checked:** `tests/test_input_limits.py` (19 tests: over the limit → 422,
+  at the limit and real values → 200); through nginx, a 4.2 KB URL → 414 and
+  a 5 KB cookie → 400; test suite through compose: 734 passed.
+- **Still open:** the `LIKE` pattern of the name search still relies on
+  normalization to remove `%` and `_`.
 
 ## Priority 4: dependencies and supply chain
 
