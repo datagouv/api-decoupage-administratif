@@ -27,3 +27,4 @@ errors_api_file.*
 *.md
 Untitled.ipynb
 .postgis_data
+security-reports/

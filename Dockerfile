@@ -48,10 +48,15 @@ FROM ${PYTHON_IMAGE} AS build-data
 # SpatiaLite : 7_load_into_spatialite.py crée une base SpatiaLite
 # (InitSpatialMetadata). GDAL, GEOS et PROJ viennent des wheels Python
 # (pyogrio, fiona, shapely, pyproj).
+# apt-get upgrade : mises à jour de sécurité Debian publiées après l'image de
+# base (security_scan.sh les signale) ; libsqlite3-0, bloqué, n'est pas touché.
+# libexpat1 : requis par fiona (sinon fourni seulement via SpatiaLite).
 COPY --from=sqlite-mmap /debs/libsqlite3-0_*.deb /tmp/
 RUN dpkg -i /tmp/libsqlite3-0_*.deb && apt-mark hold libsqlite3-0 \
     && rm /tmp/libsqlite3-0_*.deb \
-    && apt-get update && apt-get install -y --no-install-recommends \
+    && apt-get update && apt-get upgrade -y \
+    && apt-get install -y --no-install-recommends \
+    libexpat1 \
     libsqlite3-mod-spatialite \
     && rm -rf /var/lib/apt/lists/*
 
@@ -61,8 +66,10 @@ ENV DB_FILE=/build/data/apigeo.db
 
 WORKDIR /build
 
-COPY requirements.txt requirements-api.txt ./
-RUN pip install --no-cache-dir -r requirements.txt -r requirements-api.txt
+# requirements.txt : versions exactes et hashes (update_requirements.sh), API
+# comprise ; pip refuse tout paquet absent ou dont le hash diffère.
+COPY requirements.txt ./
+RUN pip install --no-cache-dir --require-hashes -r requirements.txt
 
 # Les scripts lisent assets/ et importent app/ (normalize_string, géométries) ;
 # ils s'exécutent depuis /build (chemins data/ et sources/ relatifs).
@@ -95,10 +102,13 @@ FROM ${PYTHON_IMAGE} AS api
 # demande de reconstruire l'image (docker build --no-cache, ou --pull).
 # Libs runtime pour shapely/pyproj, et SpatiaLite (ST_Within / KNN2 sur
 # communes_geometries.geom, créée par build_data/7_load_into_spatialite.py)
+# apt-get upgrade : mises à jour de sécurité Debian publiées après l'image de
+# base (security_scan.sh les signale) ; libsqlite3-0, bloqué, n'est pas touché.
 COPY --from=sqlite-mmap /debs/libsqlite3-0_*.deb /tmp/
 RUN dpkg -i /tmp/libsqlite3-0_*.deb && apt-mark hold libsqlite3-0 \
     && rm /tmp/libsqlite3-0_*.deb \
-    && apt-get update && apt-get install -y --no-install-recommends \
+    && apt-get update && apt-get upgrade -y \
+    && apt-get install -y --no-install-recommends \
     libgeos-c1t64 \
     libproj25 \
     libsqlite3-mod-spatialite \
@@ -110,8 +120,10 @@ ENV PYTHONDONTWRITEBYTECODE=1
 
 WORKDIR /app
 
+# Versions exactes et hashes (update_requirements.sh) : pip refuse tout paquet
+# absent du fichier ou dont le hash diffère.
 COPY requirements-api.txt .
-RUN pip install --no-cache-dir -r requirements-api.txt
+RUN pip install --no-cache-dir --require-hashes -r requirements-api.txt
 
 COPY app ./app
 

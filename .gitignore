@@ -31,3 +31,6 @@ sources/
 
 .postgis_data/
 results-prod.json.gz
+
+# Rapports de security_scan.sh
+security-reports/

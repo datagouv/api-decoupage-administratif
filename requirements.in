@@ -1,0 +1,18 @@
+# Dépendances directes de la construction de la base (build_data/), en plus de
+# celles de l'API (les scripts importent app/).
+# Fichier d'entrée : requirements.txt (versions exactes et hashes) est généré
+# par update_requirements.sh. Ne pas modifier requirements.txt à la main.
+-r requirements-api.in
+
+# Data processing
+pandas>=2.0.0
+requests>=2.31.0
+geopandas>=0.14.0
+fiona>=1.9.0
+openpyxl>=3.1.0
+odfpy>=1.4.1
+lxml>=6.1.1
+py7zr
+
+# Diagnostic (SQLALCHEMY_MONITOR_GLOBAL), absent de l'image de l'API
+fastapi-sqlalchemy-monitor==1.1.3

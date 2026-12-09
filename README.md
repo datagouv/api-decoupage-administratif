@@ -11,7 +11,9 @@ Basé sur le **COG INSEE**, les géométries **IGN Admin Express**, **Banatic**,
 ### Prérequis
 
 - Python 3.11+
-- Dépendances : `pip install -r requirements.txt` (+ `requirements-api.txt` pour l’API)
+- Dépendances : `pip install --require-hashes -r requirements.txt` (construction de la base et API ;
+  `requirements-api.txt` pour l’API seule). Versions exactes et hashes, générés depuis les
+  fichiers `.in` par `update_requirements.sh`.
 
 ### Installation complète
 
@@ -25,7 +27,7 @@ source venv/bin/activate
 ```bash
 
 # 1. Installer les dépendances
-uv pip install -r requirements.txt
+uv pip install --require-hashes -r requirements.txt
 
 # 2. Télécharger les données administratives (COG, Banatic, AOM, intercos…)
 python3 build_data/1_download_decoupage_administratif_data.py
