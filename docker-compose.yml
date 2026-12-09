@@ -10,11 +10,56 @@ services:
     container_name: apigeo2_api
     environment:
       DB_FILE: /app/data/apigeo.db
-    ports:
-      - "8000:8000"
+      # L'API n'est joignable que par nginx (pas de port publié) : uvicorn
+      # accepte ses en-têtes X-Forwarded-* et journalise l'IP du client.
+      FORWARDED_ALLOW_IPS: "*"
+    # Plus de port publié sur l'hôte : tout passe par nginx.
+    expose:
+      - "8000"
     volumes:
       # Base SpatiaLite construite en local (build_data/7_load_into_spatialite.py)
       - ./data/apigeo.db:/app/data/apigeo.db:ro
       # Décommenter pour le dev hot-reload :
       # - ./app:/app/app
+    healthcheck:
+      # Pas de curl dans l'image de l'API : Python.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=5)"]
+      interval: 10s
+      timeout: 6s
+      retries: 3
+      start_period: 30s
     restart: unless-stopped
+
+  nginx:
+    # Version exacte (SECURITY.md, point 11) ; à mettre à jour volontairement.
+    image: nginx:1.30.8-alpine
+    container_name: apigeo2_nginx
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+    environment:
+      # Préfixe de la clé de cache : à changer à chaque nouvelle base
+      # (DATA_VERSION=2026-12-09 docker compose up -d). Les entrées de
+      # l'ancienne version ne sont plus servies.
+      DATA_VERSION: ${DATA_VERSION:-dev}
+      NGINX_CACHE_MAX_SIZE: ${NGINX_CACHE_MAX_SIZE:-20g}
+      # Durée de vie d'une entrée (et éviction si non demandée pendant ce temps).
+      NGINX_CACHE_VALID: ${NGINX_CACHE_VALID:-30d}
+      # Cache-Control envoyé aux clients (navigateurs, CDN), en secondes.
+      NGINX_CLIENT_MAX_AGE: ${NGINX_CLIENT_MAX_AGE:-3600}
+      # Limites par IP, au-delà 429 : débit des requêtes absentes du cache
+      # (celles qui vont à l'API), connexions simultanées pour toutes.
+      NGINX_RATE_LIMIT: ${NGINX_RATE_LIMIT:-20r/s}
+      NGINX_RATE_BURST: ${NGINX_RATE_BURST:-100}
+      NGINX_CONN_PER_IP: ${NGINX_CONN_PER_IP:-20}
+    volumes:
+      - ./nginx/templates:/etc/nginx/templates:ro
+      - nginx_cache:/var/cache/nginx
+    restart: unless-stopped
+
+volumes:
+  # Cache nginx : survit aux redémarrages. Le vider :
+  # docker compose down && docker volume rm <projet>_nginx_cache
+  nginx_cache:
