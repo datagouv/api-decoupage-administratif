@@ -23,3 +23,30 @@ repos:
         args: [--no-strict-optional, --ignore-missing-imports, --install-types,
                --non-interactive, --explicit-package-bases]
         additional_dependencies: [tokenize-rt==3.2.0, 'types-requests']
+  # Dépendances verrouillées (SECURITY.md, points 8 et 9). Mêmes options que
+  # update_requirements.sh : si un .in change, les .txt sont régénérés (le
+  # commit échoue, ajouter les .txt modifiés puis recommencer). Réseau requis.
+  - repo: https://github.com/astral-sh/uv-pre-commit
+    rev: '0.11.26'  # uv version
+    hooks:
+      - id: pip-compile
+        name: pip-compile requirements.txt
+        files: ^requirements(-api)?\.(in|txt)$
+        args: [requirements.in, -o, requirements.txt, --universal,
+               --python-version, '3.13', --generate-hashes, --no-header, --quiet]
+      - id: pip-compile
+        name: pip-compile requirements-api.txt
+        files: ^requirements(-api)?\.(in|txt)$
+        args: [requirements-api.in, -c, requirements.txt, -o, requirements-api.txt,
+               --universal, --python-version, '3.13', --generate-hashes,
+               --no-header, --quiet]
+  # Vulnérabilités connues des paquets verrouillés, quand ils changent.
+  # L'analyse complète (osv-scanner, image Docker) : security_scan.sh et le
+  # workflow planifié .github/workflows/security-scan.yml.
+  - repo: https://github.com/pypa/pip-audit
+    rev: v2.10.1
+    hooks:
+      - id: pip-audit
+        files: ^requirements(-api)?\.txt$
+        args: [-r, requirements.txt, -r, requirements-api.txt, --require-hashes,
+               --disable-pip, --progress-spinner, 'off']
