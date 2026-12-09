@@ -5,11 +5,6 @@ import pytest
 
 PARIS = "75056"
 GRAND_PARIS = "200054781"  # Métropole du Grand Paris (EPCI)
-AOM_MESSAGE = "Le champ 'aom' n'est disponible que sur /communes/{code}."
-COMPETENCES_MESSAGE = (
-    "Le champ 'competences' n'est disponible que sur /epcis/{code}/communes et "
-    "/groupement_collectivites_territoriales/{code}/communes."
-)
 
 
 def test_aom_by_code(get_json):
@@ -30,10 +25,11 @@ def test_aom_by_code(get_json):
         "/departements/75/communes?fields=aom",
     ],
 )
-def test_aom_only_by_code(api_get, url):
-    response = api_get(url)
-    assert response.status_code == 400
-    assert response.json()["detail"] == AOM_MESSAGE
+def test_aom_only_by_code(get_json, url):
+    # Ignored outside /communes/{code}, like any field an endpoint doesn't offer.
+    items = get_json(url)
+    assert items
+    assert all(set(item) == {"nom", "code"} for item in items)
 
 
 def test_intercommunalites(get_json):
@@ -64,10 +60,11 @@ def test_intercommunalites_on_commune_lists(get_json, url):
         assert isinstance(commune["intercommunalites"], list)
 
 
-def test_intercommunalites_not_on_communes_associees(api_get):
-    # Field not offered on /communes_associees_deleguees: refused.
-    response = api_get("/communes_associees_deleguees?fields=intercommunalites")
-    assert response.status_code in (400, 422)
+def test_intercommunalites_not_on_communes_associees(get_json):
+    # Field not offered on /communes_associees_deleguees: ignored, as in the
+    # legacy API.
+    body = get_json("/communes_associees_deleguees/01015?fields=intercommunalites")
+    assert set(body) == {"nom", "code"}
 
 
 @pytest.mark.parametrize(
@@ -92,7 +89,10 @@ def test_competences_on_group_communes(get_json, base):
         "/departements/75/communes?fields=competences",
     ],
 )
-def test_competences_only_on_group_communes(api_get, url):
-    response = api_get(url)
-    assert response.status_code == 400
-    assert response.json()["detail"] == COMPETENCES_MESSAGE
+def test_competences_only_on_group_communes(get_json, url):
+    # Ignored outside the communes of a group, like any field an endpoint
+    # doesn't offer.
+    body = get_json(url)
+    items = body if isinstance(body, list) else [body]
+    assert items
+    assert all(set(item) == {"nom", "code"} for item in items)

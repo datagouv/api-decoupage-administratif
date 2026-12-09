@@ -209,7 +209,7 @@ class EpciResponseSchema(BaseModel):
         None,
         description="Codes régions des communes membres",
     )
-    population: Optional[float] = Field(None, description="Population")
+    population: Optional[int] = Field(None, description="Population")
     type: Optional[str] = Field(
         None,
         description="Nature juridique (CA, CU, CC, METRO, MET69)",
@@ -244,6 +244,13 @@ class IntercommunaliteGeoJSONResponse(BaseModel):
         None,
         description="Géométrie au format GeoJSON",
     )
+
+
+class IntercommunaliteGeoJSONResponseFeatureCollection(BaseModel):
+    """Schema for intercommunalité GeoJSON list response"""
+
+    type: str = "FeatureCollection"
+    features: List[IntercommunaliteGeoJSONResponse]
 
 
 class EpciGeoJSONResponseFeature(BaseModel):
@@ -304,6 +311,13 @@ class AomGeoJSONResponse(BaseModel):
     )
 
 
+class AomGeoJSONResponseFeatureCollection(BaseModel):
+    """Schema for AOM GeoJSON list response"""
+
+    type: str = "FeatureCollection"
+    features: List[AomGeoJSONResponse]
+
+
 class RegionGeoJSONResponse(BaseModel):
     """Schema for region GeoJSON response"""
 
@@ -315,6 +329,13 @@ class RegionGeoJSONResponse(BaseModel):
     )
 
 
+class RegionGeoJSONResponseFeatureCollection(BaseModel):
+    """Schema for region GeoJSON list response"""
+
+    type: str = "FeatureCollection"
+    features: List[RegionGeoJSONResponse]
+
+
 class DepartementGeoJSONResponse(BaseModel):
     """Schema for departement GeoJSON response"""
 
@@ -324,6 +345,13 @@ class DepartementGeoJSONResponse(BaseModel):
         None,
         description="Géométrie au format GeoJSON",
     )
+
+
+class DepartementGeoJSONResponseFeatureCollection(BaseModel):
+    """Schema for departement GeoJSON list response"""
+
+    type: str = "FeatureCollection"
+    features: List[DepartementGeoJSONResponse]
 
 
 class CommuneGeoJSONResponseFeature(BaseModel):

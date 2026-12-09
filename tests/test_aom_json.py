@@ -41,10 +41,14 @@ def test_by_code_geometry_fields(get_json):
     assert body["surface"] > 0
     assert body["centre"]["type"] == "Point"
     assert body["bbox"]["type"] == "Polygon"
+    # GeoJSON: the centre by default, the contour on request.
     feature = get_json(f"/aom/{code}?format=geojson")
+    assert_feature(feature, {"Point"})
+    assert feature["geometry"] == body["centre"]
+    assert set(feature["properties"]) == AOM_DEFAULT_FIELDS
+    feature = get_json(f"/aom/{code}?format=geojson&geometry=contour")
     assert_feature(feature, {"Polygon", "MultiPolygon"})
     assert feature["geometry"] == body["contour"]
-    assert set(feature["properties"]) == AOM_DEFAULT_FIELDS
 
 
 def test_by_code_without_geometry(get_json):
@@ -57,8 +61,11 @@ def test_by_code_without_geometry(get_json):
 @pytest.mark.parametrize(
     "url", ["/aom?fields=inconnu", "/aom/200053791?fields=inconnu"]
 )
-def test_unknown_field(api_get, url):
-    assert api_get(url).status_code == 400
+def test_unknown_field(get_json, url):
+    # As in the legacy API: an unknown field is ignored; nom and code remain.
+    body = get_json(url)
+    item = body[0] if isinstance(body, list) else body
+    assert set(item) == {"nom", "code"}
 
 
 def test_unknown_code(api_get):

@@ -11,10 +11,12 @@ import gzip
 import json
 import os
 import sys
+from typing import Optional
 
 import geopandas as gpd
 import numpy as np
 import pandas as pd
+from shapely import set_precision
 from shapely import wkt as shapely_wkt
 from shapely.geometry import mapping
 from sqlalchemy import create_engine, text
@@ -85,16 +87,13 @@ chef_lieu_com = {
 }
 
 
-def fix_type_integer_column(engine, table_name, column_base_name):
-    queries_fix_type = [
-        f"""ALTER TABLE {table_name} ADD COLUMN {column_base_name}_fix INTEGER;""",
-        f"""UPDATE {table_name} SET {column_base_name}_fix = CAST({column_base_name} as INTEGER);""",
-        f"""ALTER TABLE {table_name} DROP COLUMN {column_base_name};""",
-        f"""ALTER TABLE {table_name} RENAME COLUMN {column_base_name}_fix TO {column_base_name};""",
-    ]
-    with engine.connect() as conn:
-        for query in queries_fix_type:
-            conn.execute(text(query))
+# Colonnes numériques de interco_metadata (CSV lu en texte) : converties en
+# entiers nullables avant to_sql, qui crée alors des colonnes INTEGER.
+INTERCO_INTEGER_COLUMNS = (
+    "population_totale",
+    "nombre_de_membres",
+    "nombre_de_competences_exercees",
+)
 
 
 def generate_departements_and_regions_com(path):
@@ -186,7 +185,9 @@ def load_communes_mairies(engine):
             mairies_rows.append(
                 {
                     "code_insee": str(commune_code),
-                    "mairie_geojson": json.dumps(geometry, ensure_ascii=False),
+                    "mairie_geojson": rounded_geojson_dumps(
+                        geometry, POINT_DECIMALS, ensure_ascii=False
+                    ),
                 }
             )
 
@@ -458,23 +459,59 @@ def load_commune_data(engine):
     return df
 
 
-# Colonnes dérivées de la géométrie, communes à toutes les tables *_geometries.
-# Elles sont toutes calculées au chargement par geometry_columns() et lues
-# telles quelles par l'API (contour, bbox, centre, surface).
-GEOMETRY_COLUMNS = (
-    "geometry",
-    "geometry_geojson",
-    "bbox_geojson",
-    "centre_geojson",
-    "surface",
+# Colonnes dérivées de la géométrie, communes à toutes les tables *_geometries,
+# avec leur type SQLite. Elles sont toutes calculées au chargement par
+# geometry_columns() et lues telles quelles par l'API (contour, bbox, centre,
+# surface).
+# Ordre voulu : petites colonnes d'abord, grandes (WKT, GeoJSON du contour)
+# en dernier. SQLite range les colonnes d'une ligne dans cet ordre : lire une
+# colonne placée après un grand texte oblige à parcourir ses pages de
+# débordement (~9 pages de 4 Ko par commune). Avec surface/centre/bbox après
+# le contour, /communes?fields=code,nom,surface prenait ~0,9 s au lieu de
+# ~0,2 s.
+GEOMETRY_COLUMNS = {
+    "bbox_geojson": "TEXT",
+    "centre_geojson": "TEXT",
+    "surface": "REAL",
+    "geometry": "TEXT",
+    "geometry_geojson": "TEXT",
+}
+GEOMETRY_COLUMNS_DDL = ", ".join(
+    f"{column} {sql_type}" for column, sql_type in GEOMETRY_COLUMNS.items()
 )
-GEOMETRY_COLUMNS_DDL = """
-    geometry TEXT,
-    geometry_geojson TEXT,
-    bbox_geojson TEXT,
-    centre_geojson TEXT,
-    surface REAL
-"""
+
+
+# Décimales des coordonnées GeoJSON servies par l'API, comme l'API historique :
+# 4 pour les points (centre, mairie : ~11 m), 6 pour les surfaces (contour,
+# bbox : ~0,1 m). Sans arrondi, json.dumps écrit 15 à 17 décimales, ce qui
+# grossit les réponses (bbox de toutes les communes : 9,3 Mo contre 6,4 Mo).
+# Seul le texte GeoJSON est arrondi : geom (SpatiaLite), le WKT et la surface
+# gardent la précision d'origine.
+# Contour : shapely.set_precision (grille de 10^-6 degré) plutôt qu'un arrondi
+# coordonnée par coordonnée, qui peut créer des auto-intersections ;
+# set_precision garantit une géométrie valide. Points et bbox ne peuvent pas
+# devenir invalides : arrondi simple (round_coordinates).
+POINT_DECIMALS = 4
+SHAPE_DECIMALS = 6
+
+
+def round_coordinates(coordinates, ndigits: int):
+    """Coordonnées GeoJSON (nombre ou listes imbriquées) arrondies à ndigits
+    décimales. Les tuples de shapely.mapping deviennent des listes, ce qui
+    ne change pas le JSON écrit."""
+    if isinstance(coordinates, (list, tuple)):
+        return [round_coordinates(value, ndigits) for value in coordinates]
+    return round(coordinates, ndigits)
+
+
+def rounded_geojson_dumps(geometry: Optional[dict], ndigits: int, **kwargs) -> str:
+    """json.dumps d'une géométrie GeoJSON, coordonnées arrondies (None → "null")."""
+    if geometry is not None and "coordinates" in geometry:
+        geometry = {
+            **geometry,
+            "coordinates": round_coordinates(geometry["coordinates"], ndigits),
+        }
+    return json.dumps(geometry, **kwargs)
 
 
 def geometry_columns(geom) -> dict:
@@ -487,9 +524,15 @@ def geometry_columns(geom) -> dict:
         return dict.fromkeys(GEOMETRY_COLUMNS)
     return {
         "geometry": geom.wkt,
-        "geometry_geojson": json.dumps(mapping(geom)),
-        "bbox_geojson": json.dumps(bbox_geojson_from_shape(geom)),
-        "centre_geojson": json.dumps(centre_geojson_from_shape(geom)),
+        "geometry_geojson": json.dumps(
+            mapping(set_precision(geom, grid_size=10**-SHAPE_DECIMALS))
+        ),
+        "bbox_geojson": rounded_geojson_dumps(
+            bbox_geojson_from_shape(geom), SHAPE_DECIMALS
+        ),
+        "centre_geojson": rounded_geojson_dumps(
+            centre_geojson_from_shape(geom), POINT_DECIMALS
+        ),
         "surface": compute_surface_hectares(geom),
     }
 
@@ -628,8 +671,7 @@ def load_commune_geometries(engine):
     # de /communes?lat=&lon=. La base doit être SpatiaLite (init_sqlite_db).
     # GDAL ajoute la clé ogc_fid (= rowid, lu par la vue communes).
     # population : entier nullable, pour que GDAL crée une colonne INTEGER
-    # (fix_type_integer_column ne s'applique plus : ses requêtes ne sont pas
-    # validées avec SQLAlchemy 2, voir interco_metadata.population_totale).
+    # (même principe que INTERCO_INTEGER_COLUMNS pour interco_metadata).
     gdf["population"] = pd.to_numeric(gdf["population"], errors="coerce").astype(
         "Int64"
     )
@@ -900,8 +942,11 @@ def load_interco(engine):
 
     # Load into database
     table_name = "interco_metadata"
+    for column in INTERCO_INTEGER_COLUMNS:
+        df_interco[column] = pd.to_numeric(df_interco[column], errors="coerce").astype(
+            "Int64"
+        )
     df_interco.to_sql(table_name, engine, if_exists="replace", index=False)
-    fix_type_integer_column(engine, table_name, "population_totale")
     print(f"✓ Metadata loaded into table '{table_name}'")
 
     geojson_path = _resolve_interco_geojson_path()

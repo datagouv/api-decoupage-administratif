@@ -16,10 +16,13 @@ from app.nom_search import NOM_SEARCH_CANDIDATE_LIMIT, nom_search_sql_clause
 from app.normalize_string import normalize_string
 from app.sql_json import (
     EMPTY_FEATURE_COLLECTION,
+    GEOMETRY_FIELDS,
     RANKED_SCORE_SQL,
+    enum_value,
     geojson_column_sql,
     json_array_text,
     json_object_sql,
+    keep_known_fields,
     rank_by_nom,
     ranked_json_rows,
 )
@@ -62,20 +65,18 @@ def _json_list_sql(column: str) -> str:
     return f"CASE WHEN c.{column} IS NULL THEN json('[]') ELSE json(c.{column}) END"
 
 
-def interco_field_json_sql(geojson: bool = False) -> dict[str, str]:
+def interco_field_json_sql() -> dict[str, str]:
     """
     Champ API → expression SQLite de sa valeur JSON (colonnes de la
     sous-requête « c »), dans l'ordre de EpciResponseSchema.
-    population est stockée en texte : nombre réel en JSON (comme la
-    validation Pydantic, champ float), texte tel quel dans les propriétés
-    GeoJSON (dict non validé).
     """
     return {
         "nom": "c.nom",
         "code": "c.siren",
         "codesDepartements": _json_list_sql("departements_code"),
         "codesRegions": _json_list_sql("regions_code"),
-        "population": "c.population" if geojson else "CAST(c.population AS REAL)",
+        # Entier (INTEGER, build_data/7_load_into_spatialite.py).
+        "population": "c.population",
         "type": "c.nature",
         "financement": "c.financement",
         # Valeurs nettoyées (trim), vides retirées.
@@ -104,6 +105,13 @@ def interco_json_fields(
     return {"nom", "code"} | set(fields)
 
 
+# 1 pour une intercommunalité d'une région d'outre-mer (01 à 06), sinon 0.
+OUTRE_MER_SQL = (
+    "EXISTS (SELECT 1 FROM json_each(interco.regions_code) "
+    "WHERE value IN ('01', '02', '03', '04', '06'))"
+)
+
+
 def interco_json_columns(api_fields: set[str], geometry: Optional[str] = None) -> str:
     """Colonnes de la sous-requête « c » pour ces champs (et la géométrie
     GeoJSON)."""
@@ -122,19 +130,17 @@ def interco_json_select_sql(
     *,
     score_sql: Optional[str] = None,
     geometry: Optional[str] = None,
-    geometry_in_properties: bool = True,
 ) -> str:
     """
     Objet intercommunalité en JSON ; si geometry, Feature GeoJSON dont la
-    géométrie est cette colonne (centre, bbox ou contour). Dans une liste
-    GeoJSON, la géométrie n'est pas répétée dans les propriétés
-    (geometry_in_properties=False).
+    géométrie est cette colonne (centre, bbox ou contour). Aucun champ géométrique dans les
+    propriétés d'une Feature (GEOMETRY_FIELDS).
     """
-    field_sql = interco_field_json_sql(geojson=geometry is not None)
+    field_sql = interco_field_json_sql()
     pairs = [
         (field, sql)
         for field, sql in field_sql.items()
-        if field in api_fields and (geometry_in_properties or field != geometry)
+        if field in api_fields and (geometry is None or field not in GEOMETRY_FIELDS)
     ]
     if score_sql is not None:
         pairs.insert(2, ("_score", score_sql))
@@ -157,20 +163,6 @@ def parse_communes_code(raw: Optional[str]) -> list[str]:
     if not isinstance(parsed, list):
         return []
     return [str(code).strip() for code in parsed if code and str(code).strip()]
-
-
-def validate_interco_fields(
-    fields: Optional[list[str]],
-    *,
-    entity_label: str = "intercommunalité",
-) -> None:
-    """400 si un champ demandé n'existe pas pour les intercommunalités."""
-    for field in fields or []:
-        if field not in INTERCO_API_TO_SQL:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Le champ '{field}' n'est pas reconnu pour les {entity_label}s.",
-            )
 
 
 def interco_filter_sql(
@@ -241,8 +233,8 @@ def list_interco_entities(
     geometry: Optional[str] = None,
     limit: Optional[int] = None,
     offset: int = 0,
-    entity_label: str = "intercommunalité",
     default_properties: Sequence[str] = INTERCO_DEFAULT_PROPERTIES,
+    legacy_order: bool = False,
 ) -> str:
     """
     Liste des intercommunalités : JSON de la réponse, construit par SQLite
@@ -254,15 +246,15 @@ def list_interco_entities(
         nom_query = normalize_string(nom)
         if not nom_query:
             return EMPTY_FEATURE_COLLECTION if format == "geojson" else "[]"
+    fields = keep_known_fields(fields, INTERCO_API_TO_SQL)
     if fields is None or len(fields) == 0:
         fields = [INTERCO_SQL_TO_API[i] for i in default_properties]
     geojson_geometry = None
     if format is not None and format == "geojson":
-        geojson_geometry = geometry or "centre"
+        # Enum de la route → texte (il entre dans le SQL).
+        geojson_geometry = enum_value(geometry) or "centre"
         if geojson_geometry not in fields:
             fields.append(geojson_geometry)
-    # Géométrie inconnue comprise : 400 (champ non reconnu).
-    validate_interco_fields(fields, entity_label=entity_label)
 
     params: dict = {}
     where = _interco_where(
@@ -275,12 +267,17 @@ def list_interco_entities(
     api_fields = interco_json_fields(fields, default_properties)
     columns = interco_json_columns(api_fields, geojson_geometry)
     if nom_query is None:
-        row_json_sql = interco_json_select_sql(
-            api_fields, geometry=geojson_geometry, geometry_in_properties=False
-        )
+        row_json_sql = interco_json_select_sql(api_fields, geometry=geojson_geometry)
+        if legacy_order:
+            # Ordre de l'API historique (/epcis) : métropole puis outre-mer,
+            # chacun par code.
+            columns += f", {OUTRE_MER_SQL} AS outre_mer"
+            order_by = "c.outre_mer, c.siren"
+        else:
+            order_by = "c.nom"
         query = (
             f"SELECT {row_json_sql} "
-            f"FROM (SELECT {columns} FROM interco{where}) AS c ORDER BY c.nom"
+            f"FROM (SELECT {columns} FROM interco{where}) AS c ORDER BY {order_by}"
         )
         if limit is not None or offset:
             # SQLite : LIMIT avant OFFSET, et OFFSET exige LIMIT (-1 = sans limite).
@@ -312,7 +309,6 @@ def list_interco_entities(
                 api_fields,
                 score_sql=RANKED_SCORE_SQL,
                 geometry=geojson_geometry,
-                geometry_in_properties=False,
             ),
             f"SELECT {columns} FROM interco{where}",
             "siren",
@@ -361,7 +357,6 @@ def get_interco_entity_by_code(
     *,
     natures: Optional[Sequence[str]] = None,
     not_found_detail: str,
-    entity_label: str = "intercommunalité",
     default_properties: Sequence[str] = INTERCO_DEFAULT_PROPERTIES,
 ) -> str:
     """
@@ -369,10 +364,11 @@ def get_interco_entity_by_code(
     géométrie de la Feature est celle de geometry (centre par défaut, bbox ou
     contour) ; les propriétés sont celles de fields.
     """
-    validate_interco_fields(fields, entity_label=entity_label)
+    fields = keep_known_fields(fields, INTERCO_API_TO_SQL)
     geojson_geometry = None
     if format == "geojson":
-        geojson_geometry = geometry or "centre"
+        # Enum de la route → texte (il entre dans le SQL).
+        geojson_geometry = enum_value(geometry) or "centre"
         if geojson_geometry not in INTERCO_GEOMETRY_COLUMNS:
             raise HTTPException(
                 status_code=400,
@@ -384,9 +380,10 @@ def get_interco_entity_by_code(
     api_fields = interco_json_fields(fields, default_properties)
     params: dict = {"code": code}
     nature_filter = interco_filter_sql(params, natures=natures)
+    row_json_sql = interco_json_select_sql(api_fields, geometry=geojson_geometry)
     row = db.execute(
         text(
-            f"SELECT {interco_json_select_sql(api_fields, geometry=geojson_geometry)} "
+            f"SELECT {row_json_sql} "
             f"FROM (SELECT {interco_json_columns(api_fields, geojson_geometry)} "
             f"FROM interco WHERE siren = :code{nature_filter} LIMIT 1) AS c"
         ),
@@ -472,14 +469,6 @@ INTERCOMMUNALITE_LIST_PARAMS = {
     "codeRegion": Query(
         None,
         description="Filtrer par code région",
-    ),
-    "format": Query(
-        Format.json,
-        description="Format de réponse attendu",
-    ),
-    "geometry": Query(
-        IntercommunaliteGeometry.centre,
-        description="Géométrie à utiliser pour la sortie géographique",
     ),
     "limit": Query(
         None,

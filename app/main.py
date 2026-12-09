@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from typing import Any, List, Literal, Optional, Union
 from urllib.parse import parse_qs, urlencode
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.responses import JSONResponse, Response
 from fastapi_sqlalchemy_monitor import SQLAlchemyMonitor
 from fastapi_sqlalchemy_monitor.action import PrintStatistics, WarnMaxTotalInvocation
@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from app.database import engine, get_db
 from app.entities.aom import (
     AOM_LIST_PARAMS,
+    AomGeometry,
     get_aom_commune_codes,
     get_aom_entity_by_code,
     list_aom_entities,
@@ -25,9 +26,9 @@ from app.entities.aom import (
 from app.entities.communes import (
     COMMUNE_LIST_PARAMS,
     COMMUNES_ASSOCIEES_CONFIG,
-    COMMUNES_ASSOCIEES_FIELDS_PARAM,
+    COMMUNES_ASSOCIEES_DEFAULT_FIELDS,
     COMMUNES_CONFIG,
-    CommuneAssocieeDelegueeField,
+    CommuneAssocieeDelegueeGeometry,
     CommuneField,
     CommuneGeometry,
     Format,
@@ -40,6 +41,7 @@ from app.entities.communes import (
 )
 from app.entities.departements import (
     DEPARTEMENT_LIST_PARAMS,
+    DepartementGeometry,
     departement_exists,
     get_departement_entity_by_code,
     list_departement_entities,
@@ -53,18 +55,32 @@ from app.entities.epcis import (
 )
 from app.entities.intercommunalites import (
     INTERCOMMUNALITE_LIST_PARAMS,
+    IntercommunaliteGeometry,
     get_groupement_commune_codes,
     get_intercommunalite_entity_by_code,
     list_intercommunalite_entities,
 )
 from app.entities.regions import (
     REGION_LIST_PARAMS,
+    RegionGeometry,
     get_region_entity_by_code,
     list_region_entities,
     region_exists,
 )
+from app.query_params import (
+    AomGeometryOrCentre,
+    CommuneAssocieeDelegueeFields,
+    CommuneAssocieeDelegueeGeometryOrCentre,
+    CommuneGeometryOrCentre,
+    DepartementGeometryOrCentre,
+    FormatOrJson,
+    IntercommunaliteGeometryOrCentre,
+    JsonOrGeojson,
+    RegionGeometryOrCentre,
+)
 from app.schemas import (
     AomGeoJSONResponse,
+    AomGeoJSONResponseFeatureCollection,
     AomResponseSchema,
     CommuneAssocieeDelegueeGeoJSONResponseFeature,
     CommuneAssocieeDelegueeGeoJSONResponseFeatureCollection,
@@ -73,14 +89,17 @@ from app.schemas import (
     CommuneGeoJSONResponseFeatureCollection,
     CommuneResponseSchema,
     DepartementGeoJSONResponse,
+    DepartementGeoJSONResponseFeatureCollection,
     DepartementResponseSchema,
     EpciGeoJSONResponseFeature,
     EpciGeoJSONResponseFeatureCollection,
     EpciResponseSchema,
     ErrorResponse,
     IntercommunaliteGeoJSONResponse,
+    IntercommunaliteGeoJSONResponseFeatureCollection,
     IntercommunaliteResponseSchema,
     RegionGeoJSONResponse,
+    RegionGeoJSONResponseFeatureCollection,
     RegionResponseSchema,
 )
 from app.utils import getenv_bool
@@ -110,7 +129,46 @@ app_params: dict[str, Any] = {
 if PROFILING:
     app_params["lifespan"] = lifespan
 
+# Paramètres acceptant « a,b,c » en plus de « x=a&x=b&x=c ».
+COMMA_LIST_PARAMS = ("fields", "type", "zone")
+
+
+def split_comma_list_params(query_string: bytes) -> bytes:
+    """
+    « fields=code,nom » → « fields=code&fields=nom » (de même pour type et
+    zone), pour que FastAPI les lise comme des listes.
+    parse_qs retire les paramètres vides (« nom= ») : les endpoints reçoivent
+    alors None, pas "" ; ne pas court-circuiter cette réécriture.
+    """
+    q_params = parse_qs(query_string.decode("utf-8"))
+    for name in COMMA_LIST_PARAMS:
+        values = q_params.get(name)
+        if values is not None and len(values) == 1:
+            q_params[name] = [value.strip() for value in values[0].split(",")]
+    return urlencode(q_params, doseq=True).encode("utf-8")
+
+
+class SplitCommaListParamsMiddleware:
+    """
+    Middleware ASGI pur : réécrit la query string, sans toucher à la réponse.
+    (@app.middleware("http") / BaseHTTPMiddleware ferait passer chaque
+    réponse par une tâche et un canal supplémentaires.)
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            # Copie de scope : le dictionnaire d'origine appartient au serveur.
+            scope = dict(
+                scope, query_string=split_comma_list_params(scope["query_string"])
+            )
+        await self.app(scope, receive, send)
+
+
 app = FastAPI(**app_params)
+app.add_middleware(SplitCommaListParamsMiddleware)
 
 if SQLALCHEMY_MONITOR_GLOBAL:
     app.add_middleware(
@@ -127,25 +185,6 @@ def json_text_response(content: str) -> Response:
     """JSON déjà construit par SQLite : renvoyé tel quel, sans validation
     Pydantic (response_model ne sert qu'à la documentation OpenAPI)."""
     return Response(content=content, media_type="application/json")
-
-
-@app.middleware("http")
-async def manage_csv_collection(request: Request, call_next):
-    q_params = dict(parse_qs(request.scope["query_string"].decode("utf-8")))
-    specials_fields = ["fields", "type", "zone"]
-    for special_field in specials_fields:
-        if special_field in q_params:
-            if len(q_params[special_field]) == 0:
-                q_params.pop(special_field, None)
-            elif len(q_params[special_field]) == 1:
-                q_params[special_field] = [
-                    i.strip() for i in q_params[special_field][0].split(",")
-                ]
-            else:
-                pass
-    request.scope["query_string"] = urlencode(q_params, True).encode("utf-8")
-    response = await call_next(request)
-    return response
 
 
 @app.get("/", tags=["Root"])
@@ -215,14 +254,8 @@ async def health_check(db: Session = Depends(get_db)):
 async def get_commune_by_code(
     code: str,
     fields: Optional[list[CommuneField]] = Depends(get_commune_fields),
-    geometry: Optional[str] = Query(
-        "centre",
-        description="Géométrie à utiliser pour la sortie géographique",
-    ),
-    format: Literal["json", "geojson"] = Query(
-        "json",
-        description="json : objet API ; geojson : Feature (properties + geometry = centre)",
-    ),
+    geometry: CommuneGeometryOrCentre = CommuneGeometry.centre,
+    format: JsonOrGeojson = "json",
     db: Session = Depends(get_db),
 ):
     """
@@ -275,8 +308,8 @@ async def list_communes(
     codeEpci: Optional[str] = COMMUNE_LIST_PARAMS["codeEpci"],
     codeParent: Optional[str] = COMMUNE_LIST_PARAMS["codeParent"],
     ancienCode: Optional[str] = COMMUNE_LIST_PARAMS["ancienCode"],
-    format: Format = COMMUNE_LIST_PARAMS["format"],
-    geometry: CommuneGeometry = COMMUNE_LIST_PARAMS["geometry"],
+    format: FormatOrJson = Format.json,
+    geometry: CommuneGeometryOrCentre = CommuneGeometry.centre,
     type: Optional[
         list[Literal["arrondissement-municipal", "commune-actuelle"]]
     ] = COMMUNE_LIST_PARAMS["type"],
@@ -335,18 +368,9 @@ async def list_communes(
 )
 async def get_commune_associee_deleguee_by_code(
     code: str,
-    fields: Optional[list[CommuneAssocieeDelegueeField]] = Query(
-        None,
-        description="Champs à inclure (siren, population, codesPostaux, zone interdits)",
-    ),
-    geometry: Optional[str] = Query(
-        "centre",
-        description="Géométrie à utiliser pour la sortie géographique",
-    ),
-    format: Literal["json", "geojson"] = Query(
-        "json",
-        description="json : objet API ; geojson : Feature (properties + geometry = centre)",
-    ),
+    fields: CommuneAssocieeDelegueeFields = None,
+    geometry: CommuneAssocieeDelegueeGeometryOrCentre = CommuneAssocieeDelegueeGeometry.centre,
+    format: JsonOrGeojson = "json",
     db: Session = Depends(get_db),
 ):
     """
@@ -389,18 +413,18 @@ async def list_communes_associees_deleguees(
     ),
     codeDepartement: Optional[str] = COMMUNE_LIST_PARAMS["codeDepartement"],
     codeRegion: Optional[str] = COMMUNE_LIST_PARAMS["codeRegion"],
-    fields: Optional[
-        list[CommuneAssocieeDelegueeField]
-    ] = COMMUNES_ASSOCIEES_FIELDS_PARAM,
+    fields: CommuneAssocieeDelegueeFields = COMMUNES_ASSOCIEES_DEFAULT_FIELDS,
     boost: Optional[str] = COMMUNE_LIST_PARAMS["boost"],
     limit: Optional[int] = COMMUNE_LIST_PARAMS["limit"],
     offset: int = COMMUNE_LIST_PARAMS["offset"],
+    format: FormatOrJson = Format.json,
+    geometry: CommuneAssocieeDelegueeGeometryOrCentre = CommuneAssocieeDelegueeGeometry.centre,
     db: Session = Depends(get_db),
 ):
     """
     Lister les communes associées (**COMA**) et déléguées (**COMD**).
 
-    Champs interdits dans `fields` : siren, population, codesPostaux, zone.
+    Champs ignorés dans `fields` : siren, population, codesPostaux, zone.
     Recherche **nom** : tri par pertinence, champ `_score` (0–1, absolu).
     """
     try:
@@ -418,6 +442,8 @@ async def list_communes_associees_deleguees(
             boost=boost,
             limit=limit,
             offset=offset,
+            format=format,
+            geometry=geometry,
         )
         return json_text_response(content)
     except HTTPException:
@@ -428,7 +454,10 @@ async def list_communes_associees_deleguees(
 
 @app.get(
     "/departements",
-    response_model=List[DepartementResponseSchema],
+    response_model=Union[
+        List[DepartementResponseSchema],
+        DepartementGeoJSONResponseFeatureCollection,
+    ],
     response_model_exclude_unset=True,
     tags=["Départements"],
     summary="Recherche des départements",
@@ -439,8 +468,8 @@ async def list_departements(
     code: Optional[str] = DEPARTEMENT_LIST_PARAMS["code"],
     codeRegion: Optional[str] = DEPARTEMENT_LIST_PARAMS["codeRegion"],
     fields: Optional[list[str]] = DEPARTEMENT_LIST_PARAMS["fields"],
-    format: Optional[str] = DEPARTEMENT_LIST_PARAMS["format"],
-    geometry: Optional[str] = DEPARTEMENT_LIST_PARAMS["geometry"],
+    format: FormatOrJson = Format.json,
+    geometry: DepartementGeometryOrCentre = DepartementGeometry.centre,
     limit: Optional[int] = DEPARTEMENT_LIST_PARAMS["limit"],
     offset: int = DEPARTEMENT_LIST_PARAMS["offset"],
     db: Session = Depends(get_db),
@@ -491,6 +520,8 @@ async def list_departement_communes(
     boost: Optional[str] = COMMUNE_LIST_PARAMS["boost"],
     limit: Optional[int] = COMMUNE_LIST_PARAMS["limit"],
     offset: int = COMMUNE_LIST_PARAMS["offset"],
+    format: FormatOrJson = Format.json,
+    geometry: CommuneGeometryOrCentre = CommuneGeometry.centre,
     db: Session = Depends(get_db),
 ):
     """
@@ -513,6 +544,8 @@ async def list_departement_communes(
             boost=boost,
             limit=limit,
             offset=offset,
+            format=format,
+            geometry=geometry,
         )
         return json_text_response(content)
     except HTTPException:
@@ -538,10 +571,8 @@ async def get_departement_by_code(
         None,
         description="Champs à inclure, séparés par des virgules (json et geojson)",
     ),
-    format: Literal["json", "geojson"] = Query(
-        "json",
-        description="json : objet API ; geojson : Feature (properties + geometry)",
-    ),
+    format: JsonOrGeojson = "json",
+    geometry: DepartementGeometryOrCentre = DepartementGeometry.centre,
     db: Session = Depends(get_db),
 ):
     """
@@ -550,7 +581,7 @@ async def get_departement_by_code(
     Par défaut : **nom**, **code**, **codeRegion**.
     """
     try:
-        content = get_departement_entity_by_code(code, fields, format, db)
+        content = get_departement_entity_by_code(code, fields, format, db, geometry)
         return json_text_response(content)
     except HTTPException:
         raise
@@ -560,7 +591,10 @@ async def get_departement_by_code(
 
 @app.get(
     "/regions",
-    response_model=List[RegionResponseSchema],
+    response_model=Union[
+        List[RegionResponseSchema],
+        RegionGeoJSONResponseFeatureCollection,
+    ],
     response_model_exclude_unset=True,
     tags=["Régions"],
     summary="Recherche des régions",
@@ -570,8 +604,8 @@ async def list_regions(
     zone: Optional[list[str]] = REGION_LIST_PARAMS["zone"],
     code: Optional[str] = REGION_LIST_PARAMS["code"],
     fields: Optional[list[str]] = REGION_LIST_PARAMS["fields"],
-    format: Optional[str] = REGION_LIST_PARAMS["format"],
-    geometry: Optional[str] = REGION_LIST_PARAMS["geometry"],
+    format: FormatOrJson = Format.json,
+    geometry: RegionGeometryOrCentre = RegionGeometry.centre,
     limit: int = REGION_LIST_PARAMS["limit"],
     offset: int = REGION_LIST_PARAMS["offset"],
     db: Session = Depends(get_db),
@@ -603,7 +637,10 @@ async def list_regions(
 
 @app.get(
     "/regions/{code}/departements",
-    response_model=List[DepartementResponseSchema],
+    response_model=Union[
+        List[DepartementResponseSchema],
+        DepartementGeoJSONResponseFeatureCollection,
+    ],
     response_model_exclude_unset=True,
     tags=["Régions", "Départements"],
     summary="Renvoie les départements d'une région",
@@ -614,6 +651,8 @@ async def list_region_departements(
     fields: Optional[list[str]] = DEPARTEMENT_LIST_PARAMS["fields"],
     limit: Optional[int] = DEPARTEMENT_LIST_PARAMS["limit"],
     offset: int = DEPARTEMENT_LIST_PARAMS["offset"],
+    format: FormatOrJson = Format.json,
+    geometry: DepartementGeometryOrCentre = DepartementGeometry.centre,
     db: Session = Depends(get_db),
 ):
     """
@@ -632,6 +671,8 @@ async def list_region_departements(
             fields=fields,
             limit=limit,
             offset=offset,
+            format=format,
+            geometry=geometry,
         )
         return json_text_response(content)
     except HTTPException:
@@ -660,6 +701,8 @@ async def list_region_communes(
     boost: Optional[str] = COMMUNE_LIST_PARAMS["boost"],
     limit: Optional[int] = COMMUNE_LIST_PARAMS["limit"],
     offset: int = COMMUNE_LIST_PARAMS["offset"],
+    format: FormatOrJson = Format.json,
+    geometry: CommuneGeometryOrCentre = CommuneGeometry.centre,
     db: Session = Depends(get_db),
 ):
     """
@@ -683,6 +726,8 @@ async def list_region_communes(
             boost=boost,
             limit=limit,
             offset=offset,
+            format=format,
+            geometry=geometry,
         )
         return json_text_response(content)
     except HTTPException:
@@ -708,10 +753,8 @@ async def get_region_by_code(
         None,
         description="Champs à inclure, séparés par des virgules (json et geojson)",
     ),
-    format: Literal["json", "geojson"] = Query(
-        "json",
-        description="json : objet API ; geojson : Feature (properties + geometry)",
-    ),
+    format: JsonOrGeojson = "json",
+    geometry: RegionGeometryOrCentre = RegionGeometry.centre,
     db: Session = Depends(get_db),
 ):
     """
@@ -720,7 +763,7 @@ async def get_region_by_code(
     Par défaut : **nom**, **code**.
     """
     try:
-        content = get_region_entity_by_code(code, fields, format, db)
+        content = get_region_entity_by_code(code, fields, format, db, geometry)
         return json_text_response(content)
     except HTTPException:
         raise
@@ -747,8 +790,8 @@ async def list_epcis(
     codeRegion: Optional[str] = EPCI_LIST_PARAMS["codeRegion"],
     limit: Optional[int] = EPCI_LIST_PARAMS["limit"],
     offset: int = EPCI_LIST_PARAMS["offset"],
-    format: Optional[str] = EPCI_LIST_PARAMS["format"],
-    geometry: Optional[str] = EPCI_LIST_PARAMS["geometry"],
+    format: FormatOrJson = Format.json,
+    geometry: IntercommunaliteGeometryOrCentre = IntercommunaliteGeometry.centre,
     db: Session = Depends(get_db),
 ):
     """
@@ -799,6 +842,8 @@ async def list_epci_communes(
     boost: Optional[str] = COMMUNE_LIST_PARAMS["boost"],
     limit: Optional[int] = COMMUNE_LIST_PARAMS["limit"],
     offset: int = COMMUNE_LIST_PARAMS["offset"],
+    format: FormatOrJson = Format.json,
+    geometry: CommuneGeometryOrCentre = CommuneGeometry.centre,
     db: Session = Depends(get_db),
 ):
     """
@@ -818,6 +863,8 @@ async def list_epci_communes(
             boost=boost,
             limit=limit,
             offset=offset,
+            format=format,
+            geometry=geometry,
         )
         return json_text_response(content)
     except HTTPException:
@@ -847,14 +894,8 @@ async def get_epci_by_code(
         None,
         description="Champs à inclure, séparés par des virgules (json et geojson)",
     ),
-    format: Literal["json", "geojson"] = Query(
-        "json",
-        description="json : objet API ; geojson : Feature (properties + geometry)",
-    ),
-    geometry: Optional[str] = Query(
-        "centre",
-        description="Géométrie à utiliser pour la sortie géographique",
-    ),
+    format: JsonOrGeojson = "json",
+    geometry: IntercommunaliteGeometryOrCentre = IntercommunaliteGeometry.centre,
     db: Session = Depends(get_db),
 ):
     """
@@ -873,7 +914,10 @@ async def get_epci_by_code(
 
 @app.get(
     "/groupement_collectivites_territoriales",
-    response_model=List[IntercommunaliteResponseSchema],
+    response_model=Union[
+        List[IntercommunaliteResponseSchema],
+        IntercommunaliteGeoJSONResponseFeatureCollection,
+    ],
     response_model_exclude_unset=True,
     tags=["Intercommunalités"],
 )
@@ -885,6 +929,8 @@ async def list_intercommunalites(
     fields: Optional[list[str]] = INTERCOMMUNALITE_LIST_PARAMS["fields"],
     limit: Optional[int] = INTERCOMMUNALITE_LIST_PARAMS["limit"],
     offset: int = INTERCOMMUNALITE_LIST_PARAMS["offset"],
+    format: FormatOrJson = Format.json,
+    geometry: IntercommunaliteGeometryOrCentre = IntercommunaliteGeometry.centre,
     db: Session = Depends(get_db),
 ):
     """
@@ -905,6 +951,8 @@ async def list_intercommunalites(
             code_region=codeRegion,
             limit=limit,
             offset=offset,
+            format=format,
+            geometry=geometry,
         )
         return json_text_response(content)
     except HTTPException:
@@ -931,6 +979,8 @@ async def list_groupement_communes(
     boost: Optional[str] = COMMUNE_LIST_PARAMS["boost"],
     limit: Optional[int] = COMMUNE_LIST_PARAMS["limit"],
     offset: int = COMMUNE_LIST_PARAMS["offset"],
+    format: FormatOrJson = Format.json,
+    geometry: CommuneGeometryOrCentre = CommuneGeometry.centre,
     db: Session = Depends(get_db),
 ):
     """
@@ -951,6 +1001,8 @@ async def list_groupement_communes(
             boost=boost,
             limit=limit,
             offset=offset,
+            format=format,
+            geometry=geometry,
         )
         return json_text_response(content)
     except HTTPException:
@@ -978,14 +1030,8 @@ async def get_intercommunalite_by_code(
         None,
         description="Champs à inclure, séparés par des virgules (json et geojson)",
     ),
-    format: Literal["json", "geojson"] = Query(
-        "json",
-        description="json : objet API ; geojson : Feature (properties + geometry)",
-    ),
-    geometry: Optional[str] = Query(
-        "centre",
-        description="Géométrie à utiliser pour la sortie géographique",
-    ),
+    format: JsonOrGeojson = "json",
+    geometry: IntercommunaliteGeometryOrCentre = IntercommunaliteGeometry.centre,
     db: Session = Depends(get_db),
 ):
     """
@@ -1010,15 +1056,18 @@ async def get_intercommunalite_by_code(
 
 @app.get(
     "/aom",
-    response_model=List[AomResponseSchema],
+    response_model=Union[
+        List[AomResponseSchema],
+        AomGeoJSONResponseFeatureCollection,
+    ],
     response_model_exclude_unset=True,
     tags=["AOM"],
 )
 async def list_aom(
     nom: Optional[str] = AOM_LIST_PARAMS["nom"],
     fields: Optional[list[str]] = AOM_LIST_PARAMS["fields"],
-    format: Optional[str] = AOM_LIST_PARAMS["format"],
-    geometry: Optional[str] = AOM_LIST_PARAMS["geometry"],
+    format: FormatOrJson = Format.json,
+    geometry: AomGeometryOrCentre = AomGeometry.centre,
     limit: Optional[int] = AOM_LIST_PARAMS["limit"],
     offset: int = AOM_LIST_PARAMS["offset"],
     db: Session = Depends(get_db),
@@ -1066,6 +1115,8 @@ async def list_aom_communes(
     boost: Optional[str] = COMMUNE_LIST_PARAMS["boost"],
     limit: Optional[int] = COMMUNE_LIST_PARAMS["limit"],
     offset: int = COMMUNE_LIST_PARAMS["offset"],
+    format: FormatOrJson = Format.json,
+    geometry: CommuneGeometryOrCentre = CommuneGeometry.centre,
     db: Session = Depends(get_db),
 ):
     """
@@ -1086,6 +1137,8 @@ async def list_aom_communes(
             boost=boost,
             limit=limit,
             offset=offset,
+            format=format,
+            geometry=geometry,
         )
         return json_text_response(content)
     except HTTPException:
@@ -1110,10 +1163,8 @@ async def get_aom_by_code(
         None,
         description="Champs à inclure, séparés par des virgules (json et geojson)",
     ),
-    format: Literal["json", "geojson"] = Query(
-        "json",
-        description="json : objet API ; geojson : Feature (properties + geometry)",
-    ),
+    format: JsonOrGeojson = "json",
+    geometry: AomGeometryOrCentre = AomGeometry.centre,
     db: Session = Depends(get_db),
 ):
     """
@@ -1122,7 +1173,7 @@ async def get_aom_by_code(
     Par défaut : **nom**, **code**, **nbCommunes**, **codesDepartements**, **codesRegions**.
     """
     try:
-        content = get_aom_entity_by_code(code, fields, format, db)
+        content = get_aom_entity_by_code(code, fields, format, db, geometry)
         return json_text_response(content)
     except HTTPException:
         raise
