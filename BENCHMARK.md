@@ -5,10 +5,13 @@ Run on 2026-12-09. Both APIs were called on the same machine:
 - **legacy:** `http://localhost:5000`;
 - **current:** `http://localhost:8765`, running the current code including the uncommitted changes, with `data/apigeo.db`, one uvicorn worker.
 
+The `nom=` searches were measured again the same day, after the switch to the legacy scoring in SQL (commit `8334f1d`), with the same method: see "Name search (`nom=`)". The other figures are from the first run.
+
 ## Bottom line
 
 - **Small answers (most calls): legacy is about 2× faster.** Under 10 kB, the median is 2.9 ms on legacy against 6.3 ms on current. It's a fixed cost of 3–4 ms per request on current (FastAPI, a database session, a SQL query). Both stay under 10 ms, so no user will notice.
-- **Medium answers: current is about 1.6× faster.** Commune lists of a département or an EPCI, and name searches, take 15 ms on current against 27 ms on legacy. This is where the work is real, and current wins 54 of these 65 URLs.
+- **Medium answers: current is about 1.6× faster.** Commune lists of a département or an EPCI take 15 ms on current against 27 ms on legacy. This is where the work is real, and current wins 54 of these 65 URLs.
+- **Name searches (`nom=`): current is about 5× faster** since the scoring moved to SQL. Over 104 search URLs, the median is 8.2 ms on current against 40.2 ms on legacy. Both now return the same results with the same `_score`. Current is faster on every `/communes` search. Small searches on départements, régions and EPCIs stay about 2–3 ms slower, the fixed cost per request.
 - **Full commune list: same speed, unless a geometry field is requested.**
   - Without a geometry field: about 0.2 s on both.
   - With `surface`, `centre` or `bbox`: **0.8–0.9 s on current against 0.12–0.27 s on legacy**, the only real slowdown found.
@@ -57,11 +60,11 @@ The ratio is the current time divided by the legacy time: below 1, current is fa
 |---|---|---|---|---|---|
 | `/communes` (lists) | 64 | 26.9 ms | 16.9 ms | **0.65×** | 61/64 |
 | `/communes` with `lat`/`lon` | 42 | 27.0 ms | 9.6 ms | **0.35×** | 29/42 |
-| `/communes` with `nom=` | 58 | 33.1 ms | 20.3 ms | **0.61×** | 57/58 |
+| `/communes` with `nom=` (re-measured) | 77 | 43.6 ms | 9.3 ms | **0.21×** | 77/77 |
 | `/communes/{code}` | 50 | 2.3 ms | 4.8 ms | 2.09× | 0/50 |
 | `/communes_associees_deleguees` | 31 | 3.1 ms | 6.3 ms | 2.02× | 1/31 |
 | `/communes_associees_deleguees` with `lat`/`lon` | 13 | 2.3 ms | 28.7 ms | 13.25× | 0/13 |
-| `/communes_associees_deleguees` with `nom=` | 5 | 3.4 ms | 7.8 ms | 2.14× | 1/5 |
+| `/communes_associees_deleguees` with `nom=` (re-measured) | 6 | 5.5 ms | 7.4 ms | 1.35× | 1/6 |
 | `/communes_associees_deleguees/{code}` | 26 | 2.4 ms | 5.1 ms | 2.13× | 0/26 |
 | `/departements` | 25 | 2.4 ms | 5.2 ms | 2.11× | 0/25 |
 | `/departements/{code}` | 25 | 2.3 ms | 5.3 ms | 2.23× | 0/25 |
@@ -70,15 +73,45 @@ The ratio is the current time divided by the legacy time: below 1, current is fa
 | `/regions/{code}` | 24 | 2.2 ms | 5.1 ms | 2.23× | 0/24 |
 | `/regions/{code}/departements` | 24 | 2.2 ms | 6.6 ms | 2.96× | 0/24 |
 | `/epcis` (lists) | 44 | 5.1 ms | 10.6 ms | 2.23× | 2/44 |
-| `/epcis` with `nom=` | 11 | 3.6 ms | 11.3 ms | 3.04× | 0/11 |
+| `/epcis` with `nom=` (re-measured) | 14 | 4.2 ms | 6.7 ms | 1.61× | 0/14 |
 | `/epcis/{code}` | 34 | 2.3 ms | 5.1 ms | 2.16× | 0/34 |
 | `/epcis/{code}/communes` | 31 | 29.6 ms | 9.9 ms | **0.34×** | 31/31 |
 
-Name searches on départements and régions (2–4 URLs each, not in the table) follow the same pattern as their lists: about 2–3 ms on legacy, 7–8 ms on current.
+Name searches on départements and régions (3–4 URLs each, not in the table) follow the same pattern as their lists: about 2.5–3 ms on legacy, 5.5–8 ms on current (re-measured).
 
 **About the 13× on `/communes_associees_deleguees` with `lat`/`lon`:**
 - Legacy answers in 2 ms because it doesn't search at all: it returns `[]`.
 - Current runs a real spatial search, in 29 ms. So the two APIs aren't doing the same work.
+
+## Name search (`nom=`)
+
+Re-measured after the switch to the legacy scoring in SQL (`app/nom_search.py`, see `SCORING_LEGACY.md`). Same method as above:
+
+- the 183 distinct `nom=` URLs of the test suite (784 tests, the guard test excluded);
+- `lat`/`lon` URLs are left out, because `nom` is ignored there;
+- 104 search URLs return 200 on both APIs. The others are 400 or 422 on current for invalid `nom` (no letter, too long), or 404 on legacy for `/aom`, `/groupement_collectivites_territoriales` and `/regions/{code}/communes`.
+
+| URLs | Count | Legacy, median | Current, median | Legacy, total | Current, total | Current faster on |
+|---|---|---|---|---|---|---|
+| All searches | 104 | 40.2 ms | 8.2 ms | 5.11 s | 1.41 s | 78 |
+| Like-for-like (same size ±25 %) | 81 | 40.0 ms | 8.0 ms | 3.70 s | 1.02 s | 60 |
+
+Examples:
+
+| URL | Legacy | Current |
+|---|---|---|
+| `/communes?nom=nantes` | 56 ms | 9 ms |
+| `/communes?nom=Paris&fields=nom` | 39 ms | 9 ms |
+| `/communes?nom=Saint-Agnan` | 52 ms | 21 ms |
+| `/communes?nom=saint&limit=3` | 80 ms | 34 ms |
+| `/communes?nom=saint&limit=1000` (191 kB on both) | 94 ms | 47 ms |
+| `/communes?nom=saint&boost=population&limit=1000` | 107 ms | 46 ms |
+| `/epcis?nom=nantes` | 4 ms | 6 ms |
+| `/departements?nom=loire&limit=3` | 4 ms | 8 ms |
+
+- **Cost of frequent words:** a query word that starts many names (`saint`: 4,437 communes) costs 20–45 ms, because every match is scored before sorting. Other searches take 6–10 ms.
+- **Nested lists:** `/departements/13/communes?nom=saint` took 43–57 ms: the ranking ran on all the communes of France before keeping those of the département. Nested lists now ignore `nom`, as legacy does, so they answer like the plain list.
+- **Compared with the former scoring** (first run): the median of `/communes` searches went from 20.3 ms to 9.3 ms. `nom=saint` alone went from 15 ms to 32 ms. The former code only scored the first 500 rows found, in table order, which is why its top results were wrong. The new search ranks all 4,437 matches.
 
 ## Where current is slower
 
@@ -111,7 +144,7 @@ These 213 URLs return 200 on both APIs, but with answers of different sizes, so 
   - `/communes/2A004?fields=contour`: 191 kB against 63 kB.
 
   Current is still as fast or faster, but clients download more. Simplifying the contours more when building the data would help.
-- **`/communes?nom=saint`:** legacy returns every match, 893 kB in 112 ms. Current returns a ranked, shorter list, 93 kB in 15 ms.
+- **`/communes?nom=saint`:** legacy returns every match, 872 kB in 122 ms. Current returns the first 50 of the same ranking (default `limit`), 9.5 kB in 32 ms.
 
 ## Different status: not timed against each other
 
