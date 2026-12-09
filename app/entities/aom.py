@@ -12,6 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.entities.intercommunalites import parse_communes_code
+from app.input_limits import LIST_MAX_VALUES, NOM_MAX_LENGTH
 from app.nom_search import (
     NOM_SEARCH_CANDIDATE_LIMIT,
     nom_search_limit,
@@ -300,10 +301,12 @@ AOM_LIST_PARAMS = {
         description=(
             "Recherche par nom (partiel, normalisé ; nom exact pour 1 ou 2 lettres)"
         ),
+        max_length=NOM_MAX_LENGTH,
     ),
     "fields": Query(
         None,
         description="Champs à inclure (centre, contour, bbox, surface, nbCommunes, codesDepartements, codesRegions)",
+        max_length=LIST_MAX_VALUES,
     ),
     "limit": Query(
         None,

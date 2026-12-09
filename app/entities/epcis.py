@@ -22,6 +22,7 @@ from app.entities.intercommunalites import (
 from app.entities.intercommunalites import (
     interco_exists as _interco_exists,
 )
+from app.input_limits import LIST_MAX_VALUES
 
 
 class EpciNature(str, Enum):
@@ -120,6 +121,7 @@ EPCI_LIST_PARAMS = {
             "Filtrer par nature juridique, une ou plusieurs valeurs séparées "
             f"par des virgules ({', '.join(EPCI_NATURES)})"
         ),
+        max_length=LIST_MAX_VALUES,
     ),
     "fields": INTERCOMMUNALITE_LIST_PARAMS["fields"],
     "codeDepartement": INTERCOMMUNALITE_LIST_PARAMS["codeDepartement"],

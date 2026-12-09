@@ -24,6 +24,7 @@ from app.entities.communes import (
 from app.entities.departements import DepartementGeometry
 from app.entities.intercommunalites import IntercommunaliteGeometry
 from app.entities.regions import RegionGeometry
+from app.input_limits import LIST_MAX_VALUES
 
 
 def or_default(allowed: Iterable[Any], default: Any) -> BeforeValidator:
@@ -105,6 +106,7 @@ CommuneAssocieeDelegueeFields = Annotated[
         description=(
             "Liste des champs à inclure, séparés par des virgules ; un champ "
             "non proposé (siren, population, codesPostaux, zone…) est ignoré"
-        )
+        ),
+        max_length=LIST_MAX_VALUES,
     ),
 ]

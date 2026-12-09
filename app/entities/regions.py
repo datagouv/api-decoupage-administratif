@@ -11,6 +11,7 @@ from fastapi import HTTPException, Query
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.input_limits import CODE_MAX_LENGTH, LIST_MAX_VALUES, NOM_MAX_LENGTH
 from app.nom_search import (
     NOM_SEARCH_CANDIDATE_LIMIT,
     nom_search_limit,
@@ -264,14 +265,20 @@ REGION_LIST_PARAMS = {
         description=(
             "Recherche par nom (partiel, normalisé ; nom exact pour 1 ou 2 lettres)"
         ),
+        max_length=NOM_MAX_LENGTH,
     ),
     "zone": Query(
-        ["metro", "drom"], description="Filtrer par zone e.g metro, drom, com"
+        ["metro", "drom"],
+        description="Filtrer par zone e.g metro, drom, com",
+        max_length=LIST_MAX_VALUES,
     ),
-    "code": Query(None, description="Recherche par code région"),
+    "code": Query(
+        None, description="Recherche par code région", max_length=CODE_MAX_LENGTH
+    ),
     "fields": Query(
         None,
         description="Liste des champs à inclure, séparés par des virgules",
+        max_length=LIST_MAX_VALUES,
     ),
     "limit": Query(
         None,

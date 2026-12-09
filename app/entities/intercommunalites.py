@@ -12,6 +12,7 @@ from fastapi import HTTPException, Query
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.input_limits import CODE_MAX_LENGTH, LIST_MAX_VALUES, NOM_MAX_LENGTH
 from app.nom_search import (
     NOM_SEARCH_CANDIDATE_LIMIT,
     nom_search_limit,
@@ -456,26 +457,33 @@ INTERCOMMUNALITE_LIST_PARAMS = {
         description=(
             "Recherche par nom (partiel, normalisé ; nom exact pour 1 ou 2 lettres)"
         ),
+        max_length=NOM_MAX_LENGTH,
     ),
-    "code": Query(None, description="Recherche par code SIREN"),
+    "code": Query(
+        None, description="Recherche par code SIREN", max_length=CODE_MAX_LENGTH
+    ),
     "type": Query(
         None,
         description=(
             "Filtrer par nature juridique, une ou plusieurs valeurs séparées "
             "par des virgules (CC, CA, CU, METRO, SIVOM, etc.)"
         ),
+        max_length=LIST_MAX_VALUES,
     ),
     "fields": Query(
         None,
         description="Champs à inclure (centre, contour, bbox, surface, population, type, financement, membres_siren, codesDepartements, codesRegions)",
+        max_length=LIST_MAX_VALUES,
     ),
     "codeDepartement": Query(
         None,
         description="Filtrer par code département (ex: 75, 2A, 972)",
+        max_length=CODE_MAX_LENGTH,
     ),
     "codeRegion": Query(
         None,
         description="Filtrer par code région",
+        max_length=CODE_MAX_LENGTH,
     ),
     "limit": Query(
         None,

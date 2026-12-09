@@ -12,6 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.entities.geometry import resolve_lat_lon_point
+from app.input_limits import CODE_MAX_LENGTH, LIST_MAX_VALUES, NOM_MAX_LENGTH
 from app.nom_search import (
     NOM_SEARCH_CANDIDATE_LIMIT,
     nom_match_score,
@@ -1153,8 +1154,11 @@ class CommuneType(str, Enum):
 
 
 def get_commune_fields(
-    fields: Optional[list[str]] = Query(default=None),
-    description="Liste des champs à inclure, séparés par des virgules",
+    fields: Optional[list[str]] = Query(
+        default=None,
+        description="Liste des champs à inclure, séparés par des virgules",
+        max_length=LIST_MAX_VALUES,
+    ),
 ) -> Optional[list[CommuneFieldType]]:
 
     if fields is None:
@@ -1207,6 +1211,7 @@ COMMUNE_LIST_PARAMS = {
         description=(
             "Recherche par nom (partiel, normalisé ; nom exact pour 1 ou 2 lettres)"
         ),
+        max_length=NOM_MAX_LENGTH,
     ),
     "lat": Query(
         None,
@@ -1219,14 +1224,17 @@ COMMUNE_LIST_PARAMS = {
     "codePostal": Query(
         None,
         description="Filtrer par code postal",
+        max_length=CODE_MAX_LENGTH,
     ),
     "codeDepartement": Query(
         None,
         description="Filtrer par code département (ex: 75, 2A, 972)",
+        max_length=CODE_MAX_LENGTH,
     ),
     "codeRegion": Query(
         None,
         description="Filtrer par code région",
+        max_length=CODE_MAX_LENGTH,
     ),
     "fields": Query(
         default=[
@@ -1240,38 +1248,47 @@ COMMUNE_LIST_PARAMS = {
             CommuneField.population,
         ],
         description="Liste des champs à inclure, séparés par des virgules",
+        max_length=LIST_MAX_VALUES,
     ),
     "zone": Query(
         ["metro", "drom", "com"],
         description="Filtrer par zone e.g metro, drom, com",
+        max_length=LIST_MAX_VALUES,
     ),
     "code": Query(
         None,
         description="Code de la commune",
+        max_length=CODE_MAX_LENGTH,
     ),
     "siren": Query(
         None,
         description="Code SIREN de la commune",
+        max_length=CODE_MAX_LENGTH,
     ),
     "codeEpci": Query(
         None,
         description="Code de l'EPCI associé",
+        max_length=CODE_MAX_LENGTH,
     ),
     "codeParent": Query(
         None,
         description="Code de la commune si on a un arrondissement",
+        max_length=CODE_MAX_LENGTH,
     ),
     "ancienCode": Query(
         None,
         description="Code INSEE ancien de la commune",
+        max_length=CODE_MAX_LENGTH,
     ),
     "type": Query(
         ["commune-actuelle"],
         description="",
+        max_length=LIST_MAX_VALUES,
     ),
     "boost": Query(
         None,
         description="Avec nom : boost=population pour favoriser les communes les plus peuplées (api-geo)",
+        max_length=CODE_MAX_LENGTH,
     ),
     "limit": Query(
         None,

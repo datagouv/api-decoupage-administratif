@@ -55,6 +55,12 @@ server {
 
     # L'API ne reçoit que des GET (et HEAD).
     client_max_body_size 16k;
+    # Taille de la ligne de requête (URL et query string) et de chaque ligne
+    # d'en-tête : 4 Ko au lieu de 8 Ko par défaut (SECURITY.md, point 7) ;
+    # les URL réelles font moins de 200 caractères. Au-delà : 414 pour l'URL,
+    # 400 pour un en-tête. Pris en compte car ce serveur est celui par défaut
+    # du port 8000.
+    large_client_header_buffers 4 4k;
 
     limit_conn      api_conn_per_ip ${NGINX_CONN_PER_IP};
     limit_conn_status 429;

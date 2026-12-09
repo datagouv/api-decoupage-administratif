@@ -70,6 +70,7 @@ from app.entities.regions import (
     list_region_entities,
     region_exists,
 )
+from app.input_limits import CODE_MAX_LENGTH, LIST_MAX_VALUES, CodePath
 from app.query_params import (
     AomGeometryOrCentre,
     CommuneAssocieeDelegueeFields,
@@ -393,7 +394,7 @@ def health_check(db: Session = Depends(get_db)):
     summary="Récupérer les informations concernant une commune",
 )
 def get_commune_by_code(
-    code: str,
+    code: CodePath,
     fields: Optional[list[CommuneField]] = Depends(get_commune_fields),
     geometry: CommuneGeometryOrCentre = CommuneGeometry.centre,
     format: JsonOrGeojson = "json",
@@ -508,7 +509,7 @@ def list_communes(
     summary="Récupérer les informations concernant une commune associée ou déléguée",
 )
 def get_commune_associee_deleguee_by_code(
-    code: str,
+    code: CodePath,
     fields: CommuneAssocieeDelegueeFields = None,
     geometry: CommuneAssocieeDelegueeGeometryOrCentre = CommuneAssocieeDelegueeGeometry.centre,
     format: JsonOrGeojson = "json",
@@ -551,6 +552,7 @@ def list_communes_associees_deleguees(
     chefLieu: Optional[str] = Query(
         None,
         description="Code INSEE de la commune chef-lieu (COMD/COMA)",
+        max_length=CODE_MAX_LENGTH,
     ),
     codeDepartement: Optional[str] = COMMUNE_LIST_PARAMS["codeDepartement"],
     codeRegion: Optional[str] = COMMUNE_LIST_PARAMS["codeRegion"],
@@ -653,7 +655,7 @@ def list_departements(
     summary="Renvoie les communes d'un département",
 )
 def list_departement_communes(
-    code: str,
+    code: CodePath,
     nom: Optional[str] = COMMUNE_LIST_PARAMS["nom"],
     codePostal: Optional[str] = COMMUNE_LIST_PARAMS["codePostal"],
     codeRegion: Optional[str] = COMMUNE_LIST_PARAMS["codeRegion"],
@@ -707,10 +709,11 @@ def list_departement_communes(
     summary="Récupérer les informations concernant un département",
 )
 def get_departement_by_code(
-    code: str,
+    code: CodePath,
     fields: Optional[list[str]] = Query(
         None,
         description="Champs à inclure, séparés par des virgules (json et geojson)",
+        max_length=LIST_MAX_VALUES,
     ),
     format: JsonOrGeojson = "json",
     geometry: DepartementGeometryOrCentre = DepartementGeometry.centre,
@@ -787,7 +790,7 @@ def list_regions(
     summary="Renvoie les départements d'une région",
 )
 def list_region_departements(
-    code: str,
+    code: CodePath,
     nom: Optional[str] = DEPARTEMENT_LIST_PARAMS["nom"],
     fields: Optional[list[str]] = DEPARTEMENT_LIST_PARAMS["fields"],
     limit: Optional[int] = DEPARTEMENT_LIST_PARAMS["limit"],
@@ -834,7 +837,7 @@ def list_region_departements(
     summary="Renvoie les communes d'une région",
 )
 def list_region_communes(
-    code: str,
+    code: CodePath,
     nom: Optional[str] = COMMUNE_LIST_PARAMS["nom"],
     codePostal: Optional[str] = COMMUNE_LIST_PARAMS["codePostal"],
     codeDepartement: Optional[str] = COMMUNE_LIST_PARAMS["codeDepartement"],
@@ -889,10 +892,11 @@ def list_region_communes(
     summary="Récupérer les informations concernant une région",
 )
 def get_region_by_code(
-    code: str,
+    code: CodePath,
     fields: Optional[list[str]] = Query(
         None,
         description="Champs à inclure, séparés par des virgules (json et geojson)",
+        max_length=LIST_MAX_VALUES,
     ),
     format: JsonOrGeojson = "json",
     geometry: RegionGeometryOrCentre = RegionGeometry.centre,
@@ -976,7 +980,7 @@ def list_epcis(
     summary="Renvoie les communes d'un EPCI",
 )
 def list_epci_communes(
-    code: str,
+    code: CodePath,
     nom: Optional[str] = COMMUNE_LIST_PARAMS["nom"],
     codePostal: Optional[str] = COMMUNE_LIST_PARAMS["codePostal"],
     fields: Optional[list[CommuneField]] = Depends(get_commune_fields),
@@ -1030,10 +1034,11 @@ def list_epci_communes(
     summary="Récupérer les informations concernant un EPCI",
 )
 def get_epci_by_code(
-    code: str,
+    code: CodePath,
     fields: Optional[list[str]] = Query(
         None,
         description="Champs à inclure, séparés par des virgules (json et geojson)",
+        max_length=LIST_MAX_VALUES,
     ),
     format: JsonOrGeojson = "json",
     geometry: IntercommunaliteGeometryOrCentre = IntercommunaliteGeometry.centre,
@@ -1113,7 +1118,7 @@ def list_intercommunalites(
     tags=["Intercommunalités", "Communes"],
 )
 def list_groupement_communes(
-    code: str,
+    code: CodePath,
     nom: Optional[str] = COMMUNE_LIST_PARAMS["nom"],
     codePostal: Optional[str] = COMMUNE_LIST_PARAMS["codePostal"],
     fields: Optional[list[CommuneField]] = Depends(get_commune_fields),
@@ -1166,10 +1171,11 @@ def list_groupement_communes(
     tags=["Intercommunalités"],
 )
 def get_intercommunalite_by_code(
-    code: str,
+    code: CodePath,
     fields: Optional[list[str]] = Query(
         None,
         description="Champs à inclure, séparés par des virgules (json et geojson)",
+        max_length=LIST_MAX_VALUES,
     ),
     format: JsonOrGeojson = "json",
     geometry: IntercommunaliteGeometryOrCentre = IntercommunaliteGeometry.centre,
@@ -1247,7 +1253,7 @@ def list_aom(
     tags=["AOM", "Communes"],
 )
 def list_aom_communes(
-    code: str,
+    code: CodePath,
     nom: Optional[str] = COMMUNE_LIST_PARAMS["nom"],
     codePostal: Optional[str] = COMMUNE_LIST_PARAMS["codePostal"],
     codeDepartement: Optional[str] = COMMUNE_LIST_PARAMS["codeDepartement"],
@@ -1299,10 +1305,11 @@ def list_aom_communes(
     tags=["AOM"],
 )
 def get_aom_by_code(
-    code: str,
+    code: CodePath,
     fields: Optional[list[str]] = Query(
         None,
         description="Champs à inclure, séparés par des virgules (json et geojson)",
+        max_length=LIST_MAX_VALUES,
     ),
     format: JsonOrGeojson = "json",
     geometry: AomGeometryOrCentre = AomGeometry.centre,
