@@ -12,6 +12,8 @@ from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy import text
 from sqlalchemy.orm import Session
+from starlette.middleware.cors import CORSMiddleware
+from starlette.middleware.gzip import GZipMiddleware
 
 from app.database import engine, get_db, is_query_timeout
 from app.entities.aom import (
@@ -165,8 +167,48 @@ class SplitCommaListParamsMiddleware:
         await self.app(scope, receive, send)
 
 
+class HeadAsGetMiddleware:
+    """
+    Middleware ASGI pur : une requête HEAD est traitée comme un GET.
+    Les routes FastAPI (@app.get) n'acceptent pas HEAD (405). uvicorn décide
+    d'envoyer ou non le corps d'après sa propre copie du scope, qui indique
+    toujours HEAD : le corps n'est pas envoyé et Content-Length reste celui du
+    GET. Une requête HEAD coûte donc autant qu'un GET côté API (voir
+    HEAD-PREFLY.md ; derrière nginx, elle est servie par le cache).
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope["method"] == "HEAD":
+            # Copie de scope : le dictionnaire d'origine appartient au serveur.
+            scope = dict(scope, method="GET")
+        await self.app(scope, receive, send)
+
+
 app = FastAPI(**app_params)
 app.add_middleware(SplitCommaListParamsMiddleware)
+# Compression gzip des réponses (clients qui envoient Accept-Encoding: gzip).
+# Niveau 1 : mesuré sur du GeoJSON, 2,5x plus petit contre 2,6x au niveau 9
+# (défaut de Starlette), mais 15 fois plus rapide (86 Mo/s contre 6 : la
+# réponse de 727 Mo prendrait 2 min au niveau 9). Au-delà de 128 Ko, Starlette
+# compresse dans un thread. nginx (nginx/templates) met en cache la version
+# compressée et la décompresse pour les clients sans gzip.
+GZIP_COMPRESS_LEVEL = 1
+app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=GZIP_COMPRESS_LEVEL)
+# CORS : API publique, sans cookies ni authentification, donc toute origine
+# ("*", constant : ne fragmente pas le cache). Ces en-têtes ne sont envoyés que
+# si la requête porte un Origin ; derrière nginx, c'est nginx qui les ajoute à
+# toutes les réponses, cache compris (HEAD-PREFLY.md, nginx/templates).
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["GET", "HEAD", "OPTIONS"],
+    allow_headers=["*"],
+    expose_headers=["X-Cache-Status"],
+    max_age=86400,
+)
 
 if SQLALCHEMY_MONITOR_GLOBAL:
     # Import ici : outil de diagnostic, absent de requirements-api.txt (image
@@ -185,6 +227,10 @@ if SQLALCHEMY_MONITOR_GLOBAL:
             PrintStatistics(),  # Print statistics after each request
         ],
     )
+
+# Ajouté en dernier, donc le plus à l'extérieur : les autres middlewares et le
+# routage voient un GET.
+app.add_middleware(HeadAsGetMiddleware)
 
 
 def server_error(e: Exception) -> HTTPException:
