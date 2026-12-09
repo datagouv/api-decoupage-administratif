@@ -10,12 +10,10 @@ from urllib.parse import parse_qs, urlencode
 
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.responses import JSONResponse, Response
-from fastapi_sqlalchemy_monitor import SQLAlchemyMonitor
-from fastapi_sqlalchemy_monitor.action import PrintStatistics, WarnMaxTotalInvocation
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.database import engine, get_db
+from app.database import engine, get_db, is_query_timeout
 from app.entities.aom import (
     AOM_LIST_PARAMS,
     AomGeometry,
@@ -171,6 +169,14 @@ app = FastAPI(**app_params)
 app.add_middleware(SplitCommaListParamsMiddleware)
 
 if SQLALCHEMY_MONITOR_GLOBAL:
+    # Import ici : outil de diagnostic, absent de requirements-api.txt (image
+    # de l'API) ; l'installer (requirements.txt) pour activer cette option.
+    from fastapi_sqlalchemy_monitor import SQLAlchemyMonitor
+    from fastapi_sqlalchemy_monitor.action import (
+        PrintStatistics,
+        WarnMaxTotalInvocation,
+    )
+
     app.add_middleware(
         SQLAlchemyMonitor,
         engine=engine,
@@ -179,6 +185,19 @@ if SQLALCHEMY_MONITOR_GLOBAL:
             PrintStatistics(),  # Print statistics after each request
         ],
     )
+
+
+def server_error(e: Exception) -> HTTPException:
+    """
+    Erreur inattendue d'un endpoint : 503 si la requête SQL a dépassé
+    SQLITE_QUERY_TIMEOUT (app/database.py), sinon 500.
+    """
+    if is_query_timeout(e):
+        return HTTPException(
+            status_code=503,
+            detail="La requête a dépassé le temps maximal autorisé.",
+        )
+    return HTTPException(status_code=500, detail=f"Erreur serveur: {str(e)}")
 
 
 def json_text_response(content: str) -> Response:
@@ -222,8 +241,16 @@ async def root():
     }
 
 
+# Endpoints en « def » (pas « async def ») : leurs requêtes SQLite sont
+# synchrones. En « async def », elles s'exécuteraient dans la boucle
+# d'événements, qui ne traiterait plus aucune autre requête pendant ce temps
+# (une requête lourde bloquait tout le worker). En « def », FastAPI les exécute
+# dans son pool de threads (40 par défaut) et sqlite3 libère le GIL pendant les
+# requêtes : elles tournent en parallèle. Voir DB_POOL_SIZE (app/database.py).
+
+
 @app.get("/health", tags=["Health"])
-async def health_check(db: Session = Depends(get_db)):
+def health_check(db: Session = Depends(get_db)):
     """Health check endpoint"""
     try:
         # Test database connection
@@ -251,7 +278,7 @@ async def health_check(db: Session = Depends(get_db)):
     tags=["Communes"],
     summary="Récupérer les informations concernant une commune",
 )
-async def get_commune_by_code(
+def get_commune_by_code(
     code: str,
     fields: Optional[list[CommuneField]] = Depends(get_commune_fields),
     geometry: CommuneGeometryOrCentre = CommuneGeometry.centre,
@@ -277,7 +304,7 @@ async def get_commune_by_code(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erreur serveur: {str(e)}")
+        raise server_error(e)
 
 
 @app.get(
@@ -291,7 +318,7 @@ async def get_commune_by_code(
     tags=["Communes"],
     summary="Recherche des communes",
 )
-async def list_communes(
+def list_communes(
     nom: Optional[str] = COMMUNE_LIST_PARAMS["nom"],
     lat: Optional[float] = COMMUNE_LIST_PARAMS["lat"],
     lon: Optional[float] = COMMUNE_LIST_PARAMS["lon"],
@@ -349,7 +376,7 @@ async def list_communes(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erreur serveur: {str(e)}")
+        raise server_error(e)
 
 
 @app.get(
@@ -366,7 +393,7 @@ async def list_communes(
     tags=["Communes associées et déléguées"],
     summary="Récupérer les informations concernant une commune associée ou déléguée",
 )
-async def get_commune_associee_deleguee_by_code(
+def get_commune_associee_deleguee_by_code(
     code: str,
     fields: CommuneAssocieeDelegueeFields = None,
     geometry: CommuneAssocieeDelegueeGeometryOrCentre = CommuneAssocieeDelegueeGeometry.centre,
@@ -389,7 +416,7 @@ async def get_commune_associee_deleguee_by_code(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erreur serveur: {str(e)}")
+        raise server_error(e)
 
 
 @app.get(
@@ -403,7 +430,7 @@ async def get_commune_associee_deleguee_by_code(
     tags=["Communes associées et déléguées"],
     summary="Recherche des communes associées et/ou déléguées",
 )
-async def list_communes_associees_deleguees(
+def list_communes_associees_deleguees(
     nom: Optional[str] = COMMUNE_LIST_PARAMS["nom"],
     lat: Optional[float] = COMMUNE_LIST_PARAMS["lat"],
     lon: Optional[float] = COMMUNE_LIST_PARAMS["lon"],
@@ -449,7 +476,7 @@ async def list_communes_associees_deleguees(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erreur serveur: {str(e)}")
+        raise server_error(e)
 
 
 @app.get(
@@ -462,7 +489,7 @@ async def list_communes_associees_deleguees(
     tags=["Départements"],
     summary="Recherche des départements",
 )
-async def list_departements(
+def list_departements(
     nom: Optional[str] = DEPARTEMENT_LIST_PARAMS["nom"],
     zone: Optional[list[str]] = DEPARTEMENT_LIST_PARAMS["zone"],
     code: Optional[str] = DEPARTEMENT_LIST_PARAMS["code"],
@@ -497,7 +524,7 @@ async def list_departements(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erreur serveur: {str(e)}")
+        raise server_error(e)
 
 
 @app.get(
@@ -511,7 +538,7 @@ async def list_departements(
     tags=["Départements", "Communes"],
     summary="Renvoie les communes d'un département",
 )
-async def list_departement_communes(
+def list_departement_communes(
     code: str,
     nom: Optional[str] = COMMUNE_LIST_PARAMS["nom"],
     codePostal: Optional[str] = COMMUNE_LIST_PARAMS["codePostal"],
@@ -551,7 +578,7 @@ async def list_departement_communes(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erreur serveur: {str(e)}")
+        raise server_error(e)
 
 
 @app.get(
@@ -565,7 +592,7 @@ async def list_departement_communes(
     tags=["Départements"],
     summary="Récupérer les informations concernant un département",
 )
-async def get_departement_by_code(
+def get_departement_by_code(
     code: str,
     fields: Optional[list[str]] = Query(
         None,
@@ -586,7 +613,7 @@ async def get_departement_by_code(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erreur serveur: {str(e)}")
+        raise server_error(e)
 
 
 @app.get(
@@ -599,7 +626,7 @@ async def get_departement_by_code(
     tags=["Régions"],
     summary="Recherche des régions",
 )
-async def list_regions(
+def list_regions(
     nom: Optional[str] = REGION_LIST_PARAMS["nom"],
     zone: Optional[list[str]] = REGION_LIST_PARAMS["zone"],
     code: Optional[str] = REGION_LIST_PARAMS["code"],
@@ -632,7 +659,7 @@ async def list_regions(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erreur serveur: {str(e)}")
+        raise server_error(e)
 
 
 @app.get(
@@ -645,7 +672,7 @@ async def list_regions(
     tags=["Régions", "Départements"],
     summary="Renvoie les départements d'une région",
 )
-async def list_region_departements(
+def list_region_departements(
     code: str,
     nom: Optional[str] = DEPARTEMENT_LIST_PARAMS["nom"],
     fields: Optional[list[str]] = DEPARTEMENT_LIST_PARAMS["fields"],
@@ -678,7 +705,7 @@ async def list_region_departements(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erreur serveur: {str(e)}")
+        raise server_error(e)
 
 
 @app.get(
@@ -692,7 +719,7 @@ async def list_region_departements(
     tags=["Régions", "Communes"],
     summary="Renvoie les communes d'une région",
 )
-async def list_region_communes(
+def list_region_communes(
     code: str,
     nom: Optional[str] = COMMUNE_LIST_PARAMS["nom"],
     codePostal: Optional[str] = COMMUNE_LIST_PARAMS["codePostal"],
@@ -733,7 +760,7 @@ async def list_region_communes(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erreur serveur: {str(e)}")
+        raise server_error(e)
 
 
 @app.get(
@@ -747,7 +774,7 @@ async def list_region_communes(
     tags=["Régions"],
     summary="Récupérer les informations concernant une région",
 )
-async def get_region_by_code(
+def get_region_by_code(
     code: str,
     fields: Optional[list[str]] = Query(
         None,
@@ -768,7 +795,7 @@ async def get_region_by_code(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erreur serveur: {str(e)}")
+        raise server_error(e)
 
 
 @app.get(
@@ -781,7 +808,7 @@ async def get_region_by_code(
     tags=["EPCI"],
     summary="Recherche des EPCI",
 )
-async def list_epcis(
+def list_epcis(
     nom: Optional[str] = EPCI_LIST_PARAMS["nom"],
     code: Optional[str] = EPCI_LIST_PARAMS["code"],
     type: Optional[list[EpciNature]] = EPCI_LIST_PARAMS["type"],
@@ -820,7 +847,7 @@ async def list_epcis(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erreur serveur: {str(e)}")
+        raise server_error(e)
 
 
 @app.get(
@@ -834,7 +861,7 @@ async def list_epcis(
     tags=["EPCI", "Communes"],
     summary="Renvoie les communes d'un EPCI",
 )
-async def list_epci_communes(
+def list_epci_communes(
     code: str,
     nom: Optional[str] = COMMUNE_LIST_PARAMS["nom"],
     codePostal: Optional[str] = COMMUNE_LIST_PARAMS["codePostal"],
@@ -870,7 +897,7 @@ async def list_epci_communes(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erreur serveur: {str(e)}")
+        raise server_error(e)
 
 
 @app.get(
@@ -888,7 +915,7 @@ async def list_epci_communes(
     tags=["EPCI"],
     summary="Récupérer les informations concernant un EPCI",
 )
-async def get_epci_by_code(
+def get_epci_by_code(
     code: str,
     fields: Optional[list[str]] = Query(
         None,
@@ -909,7 +936,7 @@ async def get_epci_by_code(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erreur serveur: {str(e)}")
+        raise server_error(e)
 
 
 @app.get(
@@ -921,7 +948,7 @@ async def get_epci_by_code(
     response_model_exclude_unset=True,
     tags=["Intercommunalités"],
 )
-async def list_intercommunalites(
+def list_intercommunalites(
     nom: Optional[str] = INTERCOMMUNALITE_LIST_PARAMS["nom"],
     type: Optional[list[str]] = INTERCOMMUNALITE_LIST_PARAMS["type"],
     codeDepartement: Optional[str] = INTERCOMMUNALITE_LIST_PARAMS["codeDepartement"],
@@ -958,7 +985,7 @@ async def list_intercommunalites(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erreur serveur: {str(e)}")
+        raise server_error(e)
 
 
 @app.get(
@@ -971,7 +998,7 @@ async def list_intercommunalites(
     response_model_exclude_unset=True,
     tags=["Intercommunalités", "Communes"],
 )
-async def list_groupement_communes(
+def list_groupement_communes(
     code: str,
     nom: Optional[str] = COMMUNE_LIST_PARAMS["nom"],
     codePostal: Optional[str] = COMMUNE_LIST_PARAMS["codePostal"],
@@ -1008,7 +1035,7 @@ async def list_groupement_communes(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erreur serveur: {str(e)}")
+        raise server_error(e)
 
 
 @app.get(
@@ -1024,7 +1051,7 @@ async def list_groupement_communes(
     },
     tags=["Intercommunalités"],
 )
-async def get_intercommunalite_by_code(
+def get_intercommunalite_by_code(
     code: str,
     fields: Optional[list[str]] = Query(
         None,
@@ -1051,7 +1078,7 @@ async def get_intercommunalite_by_code(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erreur serveur: {str(e)}")
+        raise server_error(e)
 
 
 @app.get(
@@ -1063,7 +1090,7 @@ async def get_intercommunalite_by_code(
     response_model_exclude_unset=True,
     tags=["AOM"],
 )
-async def list_aom(
+def list_aom(
     nom: Optional[str] = AOM_LIST_PARAMS["nom"],
     fields: Optional[list[str]] = AOM_LIST_PARAMS["fields"],
     format: FormatOrJson = Format.json,
@@ -1092,7 +1119,7 @@ async def list_aom(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erreur serveur: {str(e)}")
+        raise server_error(e)
 
 
 @app.get(
@@ -1105,7 +1132,7 @@ async def list_aom(
     response_model_exclude_unset=True,
     tags=["AOM", "Communes"],
 )
-async def list_aom_communes(
+def list_aom_communes(
     code: str,
     nom: Optional[str] = COMMUNE_LIST_PARAMS["nom"],
     codePostal: Optional[str] = COMMUNE_LIST_PARAMS["codePostal"],
@@ -1144,7 +1171,7 @@ async def list_aom_communes(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erreur serveur: {str(e)}")
+        raise server_error(e)
 
 
 @app.get(
@@ -1157,7 +1184,7 @@ async def list_aom_communes(
     },
     tags=["AOM"],
 )
-async def get_aom_by_code(
+def get_aom_by_code(
     code: str,
     fields: Optional[list[str]] = Query(
         None,
@@ -1178,11 +1205,11 @@ async def get_aom_by_code(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erreur serveur: {str(e)}")
+        raise server_error(e)
 
 
 @app.get("/stats", tags=["Statistics"])
-async def get_statistics(db: Session = Depends(get_db)):
+def get_statistics(db: Session = Depends(get_db)):
     """
     Obtenir des statistiques sur les données
     """
@@ -1228,7 +1255,7 @@ async def get_statistics(db: Session = Depends(get_db)):
         }
 
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erreur serveur: {str(e)}")
+        raise server_error(e)
 
 
 if __name__ == "__main__":
