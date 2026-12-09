@@ -350,8 +350,10 @@ def test_search_by_nom_with_spaces_and_article(get_json):
     ],
 )
 def test_search_by_nom_many_results(get_json, url):
+    # Sans limit, une recherche par nom renvoie au plus 50 résultats.
     body = get_json(url)
-    assert len(body) >= 100
+    assert len(body) == 50
+    assert len(get_json(f"{url}&limit=200")) >= 100
     assert all(c["nom"].lower().startswith("saint") for c in body[:20])
 
 

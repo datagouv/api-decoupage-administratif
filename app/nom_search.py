@@ -8,6 +8,18 @@ from __future__ import annotations
 from difflib import SequenceMatcher
 from typing import Optional
 
+from fastapi import HTTPException
+
+from app.normalize_string import normalize_string
+
+# Requête normalisée (lettres a-z seulement, voir normalize_string) : en
+# dessous de NOM_MIN_LENGTH lettres, égalité exacte seulement (16 communes ont
+# un nom de 1 ou 2 lettres : Y, Eu, Oz...) ; aucune lettre : 400.
+NOM_MIN_LENGTH = 3
+# limit par défaut d'une recherche par nom (les listes sans nom= ne sont pas
+# limitées : les grosses réponses sont gérées par un cache).
+NOM_DEFAULT_LIMIT = 50
+
 
 def nom_match_score(
     query_normalized: str,
@@ -50,8 +62,36 @@ def nom_match_score(
     return round(min(1.0, max(0.0, base)), 4)
 
 
+def normalize_nom_query(nom: Optional[str]) -> Optional[str]:
+    """
+    Paramètre nom= normalisé pour la recherche ; None si nom= est absent.
+    HTTP 400 si la requête ne contient aucune lettre une fois normalisée.
+    """
+    if nom is None:
+        return None
+    nom_query = normalize_string(nom)
+    if not nom_query:
+        raise HTTPException(
+            status_code=400,
+            detail="Le paramètre nom doit contenir au moins une lettre.",
+        )
+    return nom_query
+
+
+def nom_search_limit(limit: Optional[int]) -> int:
+    """limit d'une recherche par nom : NOM_DEFAULT_LIMIT si absent."""
+    return NOM_DEFAULT_LIMIT if limit is None else limit
+
+
 def nom_search_sql_clause(params: dict, nom_recherche: str) -> str:
-    """Pré-filtre SQL : sous-chaîne sur nom_recherche (équiv. à = / préfixe / contient)."""
+    """
+    Pré-filtre SQL sur nom_recherche : sous-chaîne (équiv. à = / préfixe /
+    contient), ou égalité exacte si la requête a moins de NOM_MIN_LENGTH
+    lettres (« eu » trouve Eu, pas toutes les communes contenant « eu »).
+    """
+    if len(nom_recherche) < NOM_MIN_LENGTH:
+        params["nom_exact"] = nom_recherche
+        return " AND nom_recherche = :nom_exact"
     params["nom_contains"] = f"%{nom_recherche}%"
     return " AND nom_recherche LIKE :nom_contains"
 

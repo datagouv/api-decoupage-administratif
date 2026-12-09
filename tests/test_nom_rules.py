@@ -1,0 +1,76 @@
+"""Rules of nom= searches, on every endpoint that accepts nom.
+
+- No letter once normalized (accents, separators and digits removed): 400.
+- 1 or 2 letters: exact name only (16 communes have such names: Y, Eu, Oz...).
+- 3 letters or more: substring search, ranked by _score.
+- Without limit: at most 50 results.
+"""
+
+import pytest
+
+NOM_LISTS = [
+    "/communes",
+    "/communes_associees_deleguees",
+    "/departements",
+    "/regions",
+    "/epcis",
+    "/aom",
+    "/groupement_collectivites_territoriales",
+    "/departements/62/communes",
+    "/regions/53/departements",
+]
+
+
+@pytest.mark.parametrize("path", NOM_LISTS)
+@pytest.mark.parametrize("nom", ["123", "%20", "--", "'"])
+def test_nom_without_letter_is_400(api_get, path, nom):
+    response = api_get(f"{path}?nom={nom}")
+    assert response.status_code == 400
+    assert "nom" in response.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    ("url", "expected_codes"),
+    [
+        ("/communes?nom=eu", ["76255"]),
+        ("/communes?nom=Y", ["80829"]),
+        ("/communes?nom=O%C3%B4", ["31404"]),  # Oô
+        ("/communes?nom=sa", []),
+        ("/departements/76/communes?nom=eu", ["76255"]),
+        ("/communes_associees_deleguees?nom=fa", ["11131"]),
+        ("/departements?nom=ai", []),
+    ],
+)
+def test_short_nom_is_exact_match(get_json, url, expected_codes):
+    assert [item["code"] for item in get_json(url)] == expected_codes
+
+
+def test_short_nom_with_lat_lon(get_json):
+    body = get_json("/communes?nom=eu&lat=50.05&lon=1.42")
+    assert [c["code"] for c in body] == ["76255"]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "/communes?nom=saint",
+        "/communes_associees_deleguees?nom=saint",
+        "/epcis?nom=communaute",
+        "/groupement_collectivites_territoriales?nom=syndicat",
+        "/departements/62/communes?nom=saint",
+    ],
+)
+def test_nom_default_limit(get_json, url):
+    assert len(get_json(url)) == 50
+    # Each of these searches has more than 50 matches: limit lifts the cap.
+    assert len(get_json(f"{url}&limit=1000")) > 50
+
+
+def test_nom_default_limit_geojson(get_json):
+    body = get_json("/communes?nom=saint&format=geojson")
+    assert len(body["features"]) == 50
+
+
+def test_lists_without_nom_are_not_limited(get_json):
+    assert len(get_json("/communes?codeDepartement=62&fields=code")) > 50
+    assert len(get_json("/regions")) == 18

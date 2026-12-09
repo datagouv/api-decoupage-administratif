@@ -15,9 +15,10 @@ from app.entities.geometry import resolve_lat_lon_point
 from app.nom_search import (
     NOM_SEARCH_CANDIDATE_LIMIT,
     nom_match_score,
+    nom_search_limit,
     nom_search_sql_clause,
+    normalize_nom_query,
 )
-from app.normalize_string import normalize_string
 from app.sql_json import (
     EMPTY_FEATURE_COLLECTION,
     GEOMETRY_FIELDS,
@@ -930,14 +931,10 @@ def list_commune_entities(
         if getattr(checkType, geometry) not in fields:
             fields.append(getattr(checkType, geometry))
 
-    nom_recherche = None
-    if nom is not None:
-        nom_recherche = normalize_string(nom)
-        if not nom_recherche:
-            point_early = resolve_lat_lon_point(lat, lon)
-            if point_early:
-                raise HTTPException(status_code=404, detail=config.not_found_search)
-            return EMPTY_FEATURE_COLLECTION if format == "geojson" else "[]"
+    # Recherche par nom : 400 sans lettre, limit par défaut NOM_DEFAULT_LIMIT.
+    nom_recherche = normalize_nom_query(nom)
+    if nom_recherche is not None:
+        limit = nom_search_limit(limit)
 
     point = resolve_lat_lon_point(lat, lon)
     if point:
@@ -1205,7 +1202,12 @@ COMMUNES_ASSOCIEES_DEFAULT_FIELDS = [
 ]
 
 COMMUNE_LIST_PARAMS = {
-    "nom": Query(None, description="Recherche par nom (partiel, normalisé)"),
+    "nom": Query(
+        None,
+        description=(
+            "Recherche par nom (partiel, normalisé ; nom exact pour 1 ou 2 lettres)"
+        ),
+    ),
     "lat": Query(
         None,
         description="Latitude (WGS84) : avec lon, renvoie la commune la plus proche (objet unique)",
@@ -1275,7 +1277,7 @@ COMMUNE_LIST_PARAMS = {
         None,
         ge=1,
         le=1000,
-        description="Nombre maximum de résultats (optionnel)",
+        description="Nombre maximum de résultats (sans limite par défaut, 50 avec nom)",
     ),
     "offset": Query(
         0,

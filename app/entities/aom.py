@@ -12,10 +12,13 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.entities.intercommunalites import parse_communes_code
-from app.nom_search import NOM_SEARCH_CANDIDATE_LIMIT, nom_search_sql_clause
-from app.normalize_string import normalize_string
+from app.nom_search import (
+    NOM_SEARCH_CANDIDATE_LIMIT,
+    nom_search_limit,
+    nom_search_sql_clause,
+    normalize_nom_query,
+)
 from app.sql_json import (
-    EMPTY_FEATURE_COLLECTION,
     GEOMETRY_FIELDS,
     RANKED_SCORE_SQL,
     enum_value,
@@ -158,11 +161,10 @@ def list_aom_entities(
     geojson_geometry = (
         (enum_value(geometry) or "centre") if enum_value(format) == "geojson" else None
     )
-    nom_query = None
-    if nom is not None:
-        nom_query = normalize_string(nom)
-        if not nom_query:
-            return EMPTY_FEATURE_COLLECTION if geojson_geometry else "[]"
+    # Recherche par nom : 400 sans lettre, limit par défaut NOM_DEFAULT_LIMIT.
+    nom_query = normalize_nom_query(nom)
+    if nom_query is not None:
+        limit = nom_search_limit(limit)
     fields = keep_known_fields(fields, AOM_KNOWN_FIELDS)
     api_fields = aom_json_fields(fields)
     columns = aom_json_columns(api_fields, geometry=geojson_geometry)
@@ -293,7 +295,12 @@ class AomGeometry(str, Enum):
 
 
 AOM_LIST_PARAMS = {
-    "nom": Query(None, description="Recherche par nom (partiel, normalisé)"),
+    "nom": Query(
+        None,
+        description=(
+            "Recherche par nom (partiel, normalisé ; nom exact pour 1 ou 2 lettres)"
+        ),
+    ),
     "fields": Query(
         None,
         description="Champs à inclure (centre, contour, bbox, surface, nbCommunes, codesDepartements, codesRegions)",
@@ -302,7 +309,7 @@ AOM_LIST_PARAMS = {
         None,
         ge=1,
         le=1000,
-        description="Nombre maximum de résultats (optionnel)",
+        description="Nombre maximum de résultats (sans limite par défaut, 50 avec nom)",
     ),
     "offset": Query(0, ge=0, description="Offset pour la pagination"),
 }

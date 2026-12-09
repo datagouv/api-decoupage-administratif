@@ -606,7 +606,7 @@ async def list_regions(
     fields: Optional[list[str]] = REGION_LIST_PARAMS["fields"],
     format: FormatOrJson = Format.json,
     geometry: RegionGeometryOrCentre = RegionGeometry.centre,
-    limit: int = REGION_LIST_PARAMS["limit"],
+    limit: Optional[int] = REGION_LIST_PARAMS["limit"],
     offset: int = REGION_LIST_PARAMS["offset"],
     db: Session = Depends(get_db),
 ):

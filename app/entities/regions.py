@@ -11,10 +11,13 @@ from fastapi import HTTPException, Query
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.nom_search import NOM_SEARCH_CANDIDATE_LIMIT, nom_search_sql_clause
-from app.normalize_string import normalize_string
+from app.nom_search import (
+    NOM_SEARCH_CANDIDATE_LIMIT,
+    nom_search_limit,
+    nom_search_sql_clause,
+    normalize_nom_query,
+)
 from app.sql_json import (
-    EMPTY_FEATURE_COLLECTION,
     GEOMETRY_FIELDS,
     RANKED_SCORE_SQL,
     enum_value,
@@ -119,6 +122,10 @@ def region_exists(db: Session, code: str) -> bool:
     return row is not None
 
 
+# limit par défaut de la liste des régions sans nom= (avec nom= :
+# NOM_DEFAULT_LIMIT). Le défaut du paramètre est None pour distinguer les deux.
+REGION_LIST_DEFAULT_LIMIT = 100
+
 # Ordre de l'API historique : métropole, puis DROM, puis COM, chacun par code.
 REGION_ZONE_ORDER_SQL = "CASE zone WHEN 'metro' THEN 0 WHEN 'drom' THEN 1 ELSE 2 END"
 
@@ -132,7 +139,7 @@ def list_region_entities(
     fields: Optional[list[str]] = None,
     format: Optional[str] = None,
     geometry: Optional[str] = None,
-    limit: int = 100,
+    limit: Optional[int] = None,
     offset: int = 0,
 ) -> str:
     """
@@ -144,11 +151,12 @@ def list_region_entities(
     geojson_geometry = (
         (enum_value(geometry) or "centre") if enum_value(format) == "geojson" else None
     )
-    nom_query = None
-    if nom is not None:
-        nom_query = normalize_string(nom)
-        if not nom_query:
-            return EMPTY_FEATURE_COLLECTION if geojson_geometry else "[]"
+    # Recherche par nom : 400 sans lettre, limit par défaut NOM_DEFAULT_LIMIT.
+    nom_query = normalize_nom_query(nom)
+    if nom_query is not None:
+        limit = nom_search_limit(limit)
+    elif limit is None:
+        limit = REGION_LIST_DEFAULT_LIMIT
     fields = keep_known_fields(fields, REGION_API_TO_SQL)
 
     params: dict = {}
@@ -251,7 +259,12 @@ class RegionGeometry(str, Enum):
 
 
 REGION_LIST_PARAMS = {
-    "nom": Query(None, description="Recherche par nom (partiel, normalisé)"),
+    "nom": Query(
+        None,
+        description=(
+            "Recherche par nom (partiel, normalisé ; nom exact pour 1 ou 2 lettres)"
+        ),
+    ),
     "zone": Query(
         ["metro", "drom"], description="Filtrer par zone e.g metro, drom, com"
     ),
@@ -260,6 +273,11 @@ REGION_LIST_PARAMS = {
         None,
         description="Liste des champs à inclure, séparés par des virgules",
     ),
-    "limit": Query(100, ge=1, le=1000, description="Nombre maximum de résultats"),
+    "limit": Query(
+        None,
+        ge=1,
+        le=1000,
+        description="Nombre maximum de résultats (100 par défaut, 50 avec nom)",
+    ),
     "offset": Query(0, ge=0, description="Offset pour la pagination"),
 }

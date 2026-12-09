@@ -33,20 +33,22 @@ NOM_LISTS = [
     "/communes?nom=saint",
     "/communes?nom=saint&boost=population",
     "/departements/13/communes?nom=saint",
-    "/regions/94/communes?nom=a",
+    "/regions/94/communes?nom=san",
 ]
 
 
 @pytest.mark.parametrize("url", NOM_LISTS)
 @pytest.mark.parametrize(("limit", "offset"), [(5, 3), (None, 7), (2, 100000)])
 def test_nom_search_pages(get_json, url, limit, offset):
-    """A page of a nom search is the slice of the full ranked list."""
-    full = get_json(url)
+    """A page of a nom search is the slice of the full ranked list.
+    Without limit, a nom search returns at most 50 results."""
+    full = get_json(f"{url}&limit=1000")
+    assert full
     scores = [c["_score"] for c in full]
     assert scores == sorted(scores, reverse=True)
     query = (f"limit={limit}&" if limit else "") + f"offset={offset}"
     page = get_json(f"{url}&{query}")
-    end = offset + limit if limit else None
+    end = offset + (limit or 50)
     assert page == full[offset:end]
 
 

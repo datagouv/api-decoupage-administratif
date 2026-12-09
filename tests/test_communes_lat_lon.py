@@ -239,7 +239,8 @@ def test_lat_lon_mairie_only(get_json):
             "code": "75056",
             "mairie": {
                 "type": "Point",
-                "coordinates": [2.352485917050745, 48.856379772698354],
+                # Points arrondis à 4 décimales (POINT_DECIMALS, step 7).
+                "coordinates": [2.3525, 48.8564],
             },
         }
     ]
