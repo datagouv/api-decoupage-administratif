@@ -5,6 +5,7 @@ API pour accéder aux données des communes françaises
 
 import cProfile
 import logging
+import os
 import secrets
 from contextlib import asynccontextmanager
 from typing import Any, List, Literal, Optional, Union
@@ -17,7 +18,7 @@ from sqlalchemy.orm import Session
 from starlette.middleware.cors import CORSMiddleware
 from starlette.middleware.gzip import GZipMiddleware
 
-from app.database import engine, get_db, is_query_timeout
+from app.database import SQLALCHEMY_MONITOR_EACH, engine, get_db, is_query_timeout
 from app.entities.aom import (
     AOM_LIST_PARAMS,
     AomGeometry,
@@ -108,8 +109,44 @@ from app.utils import getenv_bool
 
 logger = logging.getLogger(__name__)
 
+# Options de diagnostic (SECURITY.md, point 5). Désactivées par défaut ; pas
+# pour la production : elles coûtent en performances et écrivent dans le
+# journal ou sur disque. Chacune activée est signalée au démarrage.
 PROFILING = getenv_bool("PROFILING", False)
+PROFILING_FILE = os.getenv("PROFILING_FILE", "/tmp/output.pstats")
 SQLALCHEMY_MONITOR_GLOBAL = getenv_bool("SQLALCHEMY_MONITOR_GLOBAL", False)
+
+DEBUG_OPTIONS = {
+    "PROFILING": "profil cProfile de tout le processus, écrit à l'arrêt",
+    "SQLALCHEMY_MONITOR_GLOBAL": "statistiques des requêtes SQL de chaque "
+    "requête HTTP, dans le journal",
+    "SQLALCHEMY_MONITOR_EACH": "chaque requête SQL et ses paramètres, dans le journal",
+}
+
+
+def warn_debug_options(enabled: dict[str, bool]) -> list[str]:
+    """Avertit, dans le journal, pour chaque option de diagnostic activée."""
+    names = [name for name, on in enabled.items() if on]
+    for name in names:
+        detail = DEBUG_OPTIONS[name]
+        if name == "PROFILING":
+            detail += f" ({PROFILING_FILE})"
+        logger.warning(
+            "Option de diagnostic %s activée : %s. Ralentit l'API ; à ne pas "
+            "utiliser en production.",
+            name,
+            detail,
+        )
+    return names
+
+
+warn_debug_options(
+    {
+        "PROFILING": PROFILING,
+        "SQLALCHEMY_MONITOR_GLOBAL": SQLALCHEMY_MONITOR_GLOBAL,
+        "SQLALCHEMY_MONITOR_EACH": SQLALCHEMY_MONITOR_EACH,
+    }
+)
 
 
 @asynccontextmanager
@@ -120,7 +157,7 @@ async def lifespan(app: FastAPI):
     yield
 
     profiler.disable()
-    profiler.dump_stats("/tmp/output.pstats")
+    profiler.dump_stats(PROFILING_FILE)
 
 
 # Create FastAPI app
@@ -217,11 +254,19 @@ app.add_middleware(
 if SQLALCHEMY_MONITOR_GLOBAL:
     # Import ici : outil de diagnostic, absent de requirements-api.txt (image
     # de l'API) ; l'installer (requirements.txt) pour activer cette option.
-    from fastapi_sqlalchemy_monitor import SQLAlchemyMonitor
-    from fastapi_sqlalchemy_monitor.action import (
-        PrintStatistics,
-        WarnMaxTotalInvocation,
-    )
+    try:
+        from fastapi_sqlalchemy_monitor import SQLAlchemyMonitor
+        from fastapi_sqlalchemy_monitor.action import (
+            PrintStatistics,
+            WarnMaxTotalInvocation,
+        )
+    except ImportError as exc:
+        raise RuntimeError(
+            "SQLALCHEMY_MONITOR_GLOBAL est activé mais fastapi-sqlalchemy-monitor "
+            "n'est pas installé : option de diagnostic, absente de l'image de "
+            "l'API (requirements-api.txt) ; l'installer avec requirements.txt "
+            "ou désactiver l'option."
+        ) from exc
 
     app.add_middleware(
         SQLAlchemyMonitor,
