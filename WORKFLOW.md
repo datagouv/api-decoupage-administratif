@@ -151,7 +151,7 @@ git clone <repo>
 cd api-decoupage-administratif
 python3 -m venv venv
 source venv/bin/activate
-pip install -r requirements.txt -r requirements-api.txt
+pip install --require-hashes -r requirements.txt
 sudo apt install libsqlite3-mod-spatialite   # Debian / Ubuntu
 
 python3 build_data/1_download_decoupage_administratif_data.py
@@ -165,10 +165,58 @@ uvicorn app.main:app --reload
 ```
 
 - `requirements.txt` : construction de la base (pandas, geopandas, fiona,
-  py7zr, lxml…) et `fastapi-sqlalchemy-monitor` (option de diagnostic
+  py7zr, lxml…), l’API et `fastapi-sqlalchemy-monitor` (option de diagnostic
   `SQLALCHEMY_MONITOR_GLOBAL`).
-- `requirements-api.txt` : l’API seule.
-- `requirements-dev.txt` : tests et outils (pytest, pre-commit…).
+- `requirements-api.txt` : l’API seule (image Docker de l’API).
+- `requirements-dev.txt` : tests et outils (pytest, pre-commit…), non verrouillé.
+
+Les deux premiers sont **verrouillés** : chaque paquet, dépendances indirectes
+comprises, à une version exacte avec ses hashes ; pip refuse un paquet absent
+ou modifié (`--require-hashes`). On ne les modifie pas à la main :
+
+```bash
+# Ajouter ou changer une dépendance : requirements.in / requirements-api.in, puis
+sh update_requirements.sh             # garde les versions actuelles si possible
+sh update_requirements.sh --upgrade   # passe aux dernières versions permises
+sh security_scan.sh                   # vulnérabilités connues (voir plus bas)
+```
+
+`update_requirements.sh` utilise [uv](https://docs.astral.sh/uv/).
+
+Les hooks pre-commit font de même automatiquement : si un `.in` ou un `.txt`
+change, `pip-compile` régénère les deux fichiers verrouillés (le commit échoue
+s’ils changent : les ajouter et recommencer), puis `pip-audit` les vérifie.
+
+### 🔐 Vulnérabilités connues
+
+`security_scan.sh` lance **pip-audit** et **osv-scanner** sur les deux fichiers
+verrouillés, puis osv-scanner sur l’image Docker de l’API (paquets Debian et
+Python). Il échoue (code 1) pour toute vulnérabilité d’un paquet Python, et
+pour une vulnérabilité Debian dont le correctif est publié pour trixie : il
+suffit alors de reconstruire l’image (`docker build --pull --no-cache`, ou
+`docker compose build --pull --no-cache api`). Les vulnérabilités Debian sans
+correctif publié sont seulement comptées. Rapports dans `security-reports/`.
+
+```bash
+docker compose build api && sh security_scan.sh
+IMAGE= sh security_scan.sh            # sans l’image
+```
+
+Nécessite uv, Docker et un accès réseau (bases PyPI et OSV.dev).
+
+De nouvelles vulnérabilités sont publiées sans que rien ne change dans le
+dépôt : le workflow GitHub Actions `.github/workflows/security-scan.yml` lance
+`security_scan.sh` chaque lundi, à chaque changement des dépendances, du
+`Dockerfile` ou du script (sur `main` et dans les pull requests), et à la
+demande (onglet Actions). Un échec du workflow planifié est notifié par
+GitHub ; les rapports sont dans l’artefact `security-reports`.
+
+| Vérification | Quand | Ce qu’elle couvre |
+|---|---|---|
+| Hook `pip-compile` | commit qui touche `requirements*` | fichiers verrouillés à jour |
+| Hook `pip-audit` | commit qui touche `requirements*.txt` | paquets Python |
+| `security_scan.sh` | à la main, avant un déploiement | paquets Python (2 outils) et image Docker |
+| Workflow `security-scan` | chaque semaine, changements, à la demande | idem, nouvelles vulnérabilités comprises |
 
 ---
 

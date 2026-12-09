@@ -18,12 +18,12 @@ scanner was run, and the Docker image was not built.
 | 1 | Some requests produce enormous answers | 1: denial of service | Mostly handled (uncommitted for nginx): `nom=` rules; nginx caches every answer, one API call per cold URL; rate limit on cache misses |
 | 2 | One slow request blocks all the others | 1: denial of service | Mostly handled: `def` endpoints, 4 workers, query timeout (uncommitted) |
 | 3 | No concurrency settings in the deployment | 1: denial of service | Handled (uncommitted): 4 workers, `--limit-concurrency`, nginx with cache, rate and connection limits per IP |
-| 4 | Internal errors are sent to clients | 2: information leak | Open |
+| 4 | Internal errors are sent to clients | 2: information leak | Handled (uncommitted): generic message + reference to clients, details in the log |
 | 5 | Debug options exist in production code | 2: information leak | Open |
 | 6 | SQL built by concatenating strings | 3: SQL | Open (no injection found) |
 | 7 | Little validation of input sizes | 3: input | Partly handled: `nom=` must contain a letter |
-| 8 | Dependencies aren't pinned | 4: supply chain | Open |
-| 9 | No vulnerability scanning | 4: supply chain | Open |
+| 8 | Dependencies aren't pinned | 4: supply chain | Handled (uncommitted): lock files with exact versions and hashes, `--require-hashes` in the Dockerfile |
+| 9 | No vulnerability scanning | 4: supply chain | Handled (uncommitted): `security_scan.sh` (pip-audit + osv-scanner, locks and image), pre-commit hooks, weekly GitHub Actions job |
 | 10 | The runtime image doesn't match the code | 4: supply chain | Handled (uncommitted): monitor imported only when enabled; compose uses the main `Dockerfile` |
 | 11 | The container runs with too many privileges and too much trust | 5: container | Partly handled: no download or `curl` in the API image; nginx pinned to `1.30.8-alpine` (uncommitted); API runs as root on a floating base image |
 | 12 | Exposure settings are left at their defaults | 5: container | Partly handled (uncommitted): proxy headers trusted from nginx only; CORS `*` (API and nginx) and HEAD support, as in the legacy API (`HEAD-PREFLY.md`) |
@@ -236,6 +236,24 @@ the API no longer published on the host, 20 r/s per IP on cache misses (burst
 - **Why it matters:** this shows the schema to anyone probing the API and makes
   crafted attacks easier.
 
+**Handled (uncommitted):** `server_error()` (`app/main.py`, used by every
+endpoint) and `/health` no longer send the exception's text.
+
+- **To the client:** a generic message with a short random reference, for
+  example `{"detail": "Erreur interne du serveur (référence : 7b6d202b)."}`
+  (500), or the timeout message with its reference (503). `/health` answers
+  `{"status": "unhealthy", "database": "disconnected", "reference": "…"}`.
+- **In the server log:** the same reference with the exception and its full
+  traceback (`Erreur serveur [ref 7b6d202b]` followed by the SQLAlchemy and
+  SQLite errors), so a reported error can be found.
+- **Checked:** on an API started on an empty database, three endpoints
+  answered 500 with only the generic message, while the log had the
+  references, the `no such table` errors and the tracebacks. Unit tests in
+  `tests/test_server_errors.py` (they call the helpers directly: an internal
+  error can't be triggered over HTTP). Full suite through compose: 713 passed.
+- Exceptions raised outside these handlers already get Starlette's plain
+  `Internal Server Error`, without details.
+
 ### 5. Debug options exist in production code
 
 - **`PROFILING`:** writes a profile to a fixed path, `/tmp/output.pstats`.
@@ -281,6 +299,23 @@ on), with no lock file and no integrity hashes. Each Docker build installs
 whatever is newest that day, possibly a broken or compromised release. No two
 builds are guaranteed identical, and it's hard to know what runs in production.
 
+**Handled (uncommitted):**
+- **Inputs and locks:** the direct dependencies are in `requirements-api.in`
+  and `requirements.in` (which includes the API's). `update_requirements.sh`
+  (`uv pip compile --universal --generate-hashes`) generates
+  `requirements-api.txt` (25 packages) and `requirements.txt` (58): every
+  package, indirect ones included, at an exact version with its hashes. The
+  API lock is constrained by the build lock, so both images get the same
+  versions of shared packages.
+- **Dockerfile:** `pip install --require-hashes`; the build stage installs
+  `requirements.txt` alone (it includes the API).
+- **Checked:** both locks install in `python:3.13-slim-trixie`; with every
+  hash of one package altered, pip refuses it ("THESE PACKAGES DO NOT MATCH
+  THE HASHES"). Test suite through compose on the new image: 713 passed.
+- **Versions changed by the lock:** fastapi 0.166.0 and uvicorn 0.56.0 (the
+  dev venv had 0.165.2 and 0.55.0).
+- **Not locked:** `requirements-dev.txt` (tests and tools, not in the images).
+
 ### 9. No vulnerability scanning
 
 - **Python packages:** no `pip-audit` or `osv-scanner`, locally or in CI. The
@@ -290,6 +325,44 @@ builds are guaranteed identical, and it's hard to know what runs in production.
 - **The Docker image:** the base image and system packages (GEOS, PROJ,
   SpatiaLite, curl) aren't scanned either, for example with Trivy.
 - **Note:** these tools query online vulnerability databases.
+
+**Handled (uncommitted):** `security_scan.sh` runs pip-audit 2.10.1 and
+osv-scanner 2.7.1 (its official Docker image, pinned by digest) on both locks,
+then osv-scanner on the API's Docker image.
+- **Fails** on any Python package vulnerability, and on any Debian
+  vulnerability whose fix is published for trixie (fixed by rebuilding the
+  image). Debian vulnerabilities without a trixie fix are only counted:
+  failing on them would make the scan always fail.
+- **First run (2026-12-09):**
+  - Python, both locks and both tools: no known vulnerability.
+  - **The image was behind Debian's security updates:** 27 vulnerabilities in
+    glibc, openssl, libzstd and shadow had fixes in trixie-security (DSA-6693,
+    6682, 6657, 6661) but weren't in `python:3.13-slim-trixie`. The image
+    stages now run `apt-get upgrade`; the rebuilt image has 0 fixable.
+  - Left: 215 Debian vulnerabilities in 32 packages with no trixie fix yet,
+    including 14 in sqlite3 (fixed only in 3.53+/3.54, Debian testing) and
+    libxml2, expat, tiff, curl. These come back fixable through the scan when
+    Debian publishes fixes.
+- **Checked that it fails when it should:** on the unpatched base image (exit
+  1, the 27 listed), and with `requests==2.19.1` (both tools exit 1).
+- **Leftover library:** `curl` the tool is gone, but `libcurl3t64-gnutls` is
+  still in the API image, pulled in by PROJ (`libproj25`); 44 of the open
+  curl CVEs are in it. Unused by the API, but present.
+- **Run regularly (uncommitted):** new vulnerabilities are published while
+  the repository doesn't change.
+  - **Weekly GitHub Actions job** (`.github/workflows/security-scan.yml`):
+    builds the API image (`--pull`, so with the latest Debian updates) and
+    runs `security_scan.sh` every Monday, on changes to the dependencies, the
+    `Dockerfile` or the script (on `main` and in pull requests), and on
+    demand. Reports kept 30 days as an artifact. Actions pinned by commit,
+    read-only token. Checked with actionlint 1.7.12; **not yet run on
+    GitHub**.
+  - **Pre-commit hooks:** `pip-compile` (uv) regenerates the locks when a
+    `.in` or `.txt` changes, so a lock can't drift from its inputs (tested: an
+    added dependency fails the commit with both locks updated); `pip-audit`
+    checks the locks when they change. The full scan stays out of the hooks:
+    it needs Docker, the network and a built image, and would fail unrelated
+    commits.
 
 ### 10. The runtime image doesn't match the code
 
