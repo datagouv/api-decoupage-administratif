@@ -13,6 +13,9 @@ services:
       # L'API n'est joignable que par nginx (pas de port publié) : uvicorn
       # accepte ses en-têtes X-Forwarded-* et journalise l'IP du client.
       FORWARDED_ALLOW_IPS: "*"
+      # ETag des réponses (W/"<DATA_VERSION>") : même valeur que la clé du
+      # cache nginx, qui répond 304 à If-None-Match (voir NGINX.md).
+      DATA_VERSION: ${DATA_VERSION:-dev}
     # Plus de port publié sur l'hôte : tout passe par nginx.
     expose:
       - "8000"

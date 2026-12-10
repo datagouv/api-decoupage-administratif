@@ -48,6 +48,24 @@ method.
   least recently used first.
 - **To clients:** `Cache-Control: public, max-age=NGINX_CLIENT_MAX_AGE` (1 h)
   on 2xx/3xx; `no-store` on `/health`.
+- **ETag and 304:** the API adds `ETag: W/"<DATA_VERSION>"` to its 200
+  answers (`DataVersionEtagMiddleware`, `app/main.py`; `DATA_VERSION` is
+  passed to the API container too). nginx stores it with the cached answer
+  and answers `If-None-Match` with a **304 itself**, on a cached answer and on
+  an uncached one alike: with the cache on, nginx doesn't pass
+  `If-None-Match` to the API, it fetches the full answer, stores it, then
+  compares. After `max-age`, a browser or CDN revalidates without downloading
+  the answer again. The ETag is weak (`W/`) because nginx serves the same
+  answer gzipped or not. A version-only ETag is enough because an ETag
+  applies to one URL: it relies on the same rule as the cache key, a new
+  `DATA_VERSION` whenever answers change. No ETag on errors nor on
+  `/health`. Tests: `tests/test_etag.py` (skipped without nginx).
+- **Calling uvicorn directly gives no 304:** the API sends the ETag but never
+  compares `If-None-Match`, so it always answers 200 with the full body. A
+  deployment that serves the API without this nginx (another proxy without
+  this cache, or uvicorn exposed directly) needs a change first: answer 304
+  in the API when `If-None-Match` matches `DATA_VERSION_ETAG` (in the same
+  middleware, before running the route), or have its own proxy do it.
 - **Known limit:** `?a=1&b=2` and `?b=2&a=1` are two entries, so a client can
   dodge the cache by varying the URL. The rate limit (section 6) is what
   protects the API there.
@@ -138,6 +156,10 @@ contours or centres) and prints the status, time and cache status of each.
    second from one IP, which is the traffic the limit is there to slow down.
 8. Fixed along the way: redirects (`/communes/` → `/communes`) lost the port;
    nginx now forwards the client's `Host` (`$http_host`).
+9. ETag and 304 (2026-12-10, `tests/test_etag.py`): `If-None-Match` with the
+   current ETag gives a 304 with no body, with `ETag`, `Cache-Control` and
+   CORS headers, on a `HIT` and on a `MISS`, with or without gzip, for GET
+   and HEAD; another ETag gives the full 200. ✅
 
 ## 10. Open points
 

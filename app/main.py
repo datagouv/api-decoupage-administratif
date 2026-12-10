@@ -229,7 +229,68 @@ class HeadAsGetMiddleware:
         await self.app(scope, receive, send)
 
 
+def data_version_etag(version: Optional[str]) -> Optional[bytes]:
+    """
+    ETag faible des réponses : W/"<DATA_VERSION>" ; None si DATA_VERSION est
+    absent ou vide (pas d'ETag). Une même URL avec la même version des données
+    et du code donne la même réponse : la version suffit, l'ETag valant pour
+    une URL. Faible (W/) : nginx sert la même réponse compressée ou non.
+    """
+    if not version:
+        return None
+    # Caractères permis dans un ETag (RFC 9110 etagc) : pas de guillemet,
+    # d'espace ni de caractère de contrôle.
+    if not all(0x21 <= ord(char) <= 0x7E and char != '"' for char in version):
+        raise RuntimeError(f"DATA_VERSION invalide pour un ETag : {version!r}")
+    return f'W/"{version}"'.encode("ascii")
+
+
+DATA_VERSION_ETAG = data_version_etag(os.environ.get("DATA_VERSION"))
+
+
+class DataVersionEtagMiddleware:
+    """
+    Middleware ASGI pur : ajoute l'ETag DATA_VERSION_ETAG aux réponses 200
+    (sauf /health, qui reflète l'état de l'API).
+
+    Les réponses 304 sont faites par nginx (NGINX.md) : il garde l'ETag avec
+    la réponse en cache et compare lui-même If-None-Match, en cache comme hors
+    cache (il ne transmet pas If-None-Match à l'API quand le cache est actif).
+    L'API ne répond donc jamais 304 : appelée directement (uvicorn sans
+    nginx), elle renvoie toujours 200 avec la réponse entière.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if (
+            DATA_VERSION_ETAG is None
+            or scope["type"] != "http"
+            or scope["method"] != "GET"
+            or scope["path"] == "/health"
+        ):
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_etag(message):
+            if message["type"] == "http.response.start" and message["status"] == 200:
+                headers = [
+                    (name, value)
+                    for name, value in message.get("headers", [])
+                    if name.lower() != b"etag"
+                ]
+                headers.append((b"etag", DATA_VERSION_ETAG))
+                message = dict(message, headers=headers)
+            await send(message)
+
+        await self.app(scope, receive, send_with_etag)
+
+
 app = FastAPI(**app_params)
+# Ajouté en premier, donc le plus à l'intérieur : GZip et CORS gardent l'ETag ;
+# HeadAsGetMiddleware (le plus à l'extérieur) a déjà changé HEAD en GET.
+app.add_middleware(DataVersionEtagMiddleware)
 app.add_middleware(SplitCommaListParamsMiddleware)
 # Compression gzip des réponses (clients qui envoient Accept-Encoding: gzip).
 # Niveau 1 : mesuré sur du GeoJSON, 2,5x plus petit contre 2,6x au niveau 9
