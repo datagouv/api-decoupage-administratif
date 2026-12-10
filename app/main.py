@@ -4,18 +4,21 @@ API pour accéder aux données des communes françaises
 """
 
 import cProfile
+import logging
+import os
+import secrets
 from contextlib import asynccontextmanager
 from typing import Any, List, Literal, Optional, Union
 from urllib.parse import parse_qs, urlencode
 
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.responses import JSONResponse, Response
-from fastapi_sqlalchemy_monitor import SQLAlchemyMonitor
-from fastapi_sqlalchemy_monitor.action import PrintStatistics, WarnMaxTotalInvocation
 from sqlalchemy import text
 from sqlalchemy.orm import Session
+from starlette.middleware.cors import CORSMiddleware
+from starlette.middleware.gzip import GZipMiddleware
 
-from app.database import engine, get_db
+from app.database import SQLALCHEMY_MONITOR_EACH, engine, get_db, is_query_timeout
 from app.entities.aom import (
     AOM_LIST_PARAMS,
     AomGeometry,
@@ -67,6 +70,7 @@ from app.entities.regions import (
     list_region_entities,
     region_exists,
 )
+from app.input_limits import CODE_MAX_LENGTH, LIST_MAX_VALUES, CodePath
 from app.query_params import (
     AomGeometryOrCentre,
     CommuneAssocieeDelegueeFields,
@@ -104,8 +108,46 @@ from app.schemas import (
 )
 from app.utils import getenv_bool
 
+logger = logging.getLogger(__name__)
+
+# Options de diagnostic (SECURITY.md, point 5). Désactivées par défaut ; pas
+# pour la production : elles coûtent en performances et écrivent dans le
+# journal ou sur disque. Chacune activée est signalée au démarrage.
 PROFILING = getenv_bool("PROFILING", False)
+PROFILING_FILE = os.getenv("PROFILING_FILE", "/tmp/output.pstats")
 SQLALCHEMY_MONITOR_GLOBAL = getenv_bool("SQLALCHEMY_MONITOR_GLOBAL", False)
+
+DEBUG_OPTIONS = {
+    "PROFILING": "profil cProfile de tout le processus, écrit à l'arrêt",
+    "SQLALCHEMY_MONITOR_GLOBAL": "statistiques des requêtes SQL de chaque "
+    "requête HTTP, dans le journal",
+    "SQLALCHEMY_MONITOR_EACH": "chaque requête SQL et ses paramètres, dans le journal",
+}
+
+
+def warn_debug_options(enabled: dict[str, bool]) -> list[str]:
+    """Avertit, dans le journal, pour chaque option de diagnostic activée."""
+    names = [name for name, on in enabled.items() if on]
+    for name in names:
+        detail = DEBUG_OPTIONS[name]
+        if name == "PROFILING":
+            detail += f" ({PROFILING_FILE})"
+        logger.warning(
+            "Option de diagnostic %s activée : %s. Ralentit l'API ; à ne pas "
+            "utiliser en production.",
+            name,
+            detail,
+        )
+    return names
+
+
+warn_debug_options(
+    {
+        "PROFILING": PROFILING,
+        "SQLALCHEMY_MONITOR_GLOBAL": SQLALCHEMY_MONITOR_GLOBAL,
+        "SQLALCHEMY_MONITOR_EACH": SQLALCHEMY_MONITOR_EACH,
+    }
+)
 
 
 @asynccontextmanager
@@ -116,7 +158,7 @@ async def lifespan(app: FastAPI):
     yield
 
     profiler.disable()
-    profiler.dump_stats("/tmp/output.pstats")
+    profiler.dump_stats(PROFILING_FILE)
 
 
 # Create FastAPI app
@@ -167,10 +209,127 @@ class SplitCommaListParamsMiddleware:
         await self.app(scope, receive, send)
 
 
+class HeadAsGetMiddleware:
+    """
+    Middleware ASGI pur : une requête HEAD est traitée comme un GET.
+    Les routes FastAPI (@app.get) n'acceptent pas HEAD (405). uvicorn décide
+    d'envoyer ou non le corps d'après sa propre copie du scope, qui indique
+    toujours HEAD : le corps n'est pas envoyé et Content-Length reste celui du
+    GET. Une requête HEAD coûte donc autant qu'un GET côté API (voir
+    HEAD-PREFLY.md ; derrière nginx, elle est servie par le cache).
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope["method"] == "HEAD":
+            # Copie de scope : le dictionnaire d'origine appartient au serveur.
+            scope = dict(scope, method="GET")
+        await self.app(scope, receive, send)
+
+
+def data_version_etag(version: Optional[str]) -> Optional[bytes]:
+    """
+    ETag faible des réponses : W/"<DATA_VERSION>" ; None si DATA_VERSION est
+    absent ou vide (pas d'ETag). Une même URL avec la même version des données
+    et du code donne la même réponse : la version suffit, l'ETag valant pour
+    une URL. Faible (W/) : nginx sert la même réponse compressée ou non.
+    """
+    if not version:
+        return None
+    # Caractères permis dans un ETag (RFC 9110 etagc) : pas de guillemet,
+    # d'espace ni de caractère de contrôle.
+    if not all(0x21 <= ord(char) <= 0x7E and char != '"' for char in version):
+        raise RuntimeError(f"DATA_VERSION invalide pour un ETag : {version!r}")
+    return f'W/"{version}"'.encode("ascii")
+
+
+DATA_VERSION_ETAG = data_version_etag(os.environ.get("DATA_VERSION"))
+
+
+class DataVersionEtagMiddleware:
+    """
+    Middleware ASGI pur : ajoute l'ETag DATA_VERSION_ETAG aux réponses 200
+    (sauf /health, qui reflète l'état de l'API).
+
+    Les réponses 304 sont faites par nginx (NGINX.md) : il garde l'ETag avec
+    la réponse en cache et compare lui-même If-None-Match, en cache comme hors
+    cache (il ne transmet pas If-None-Match à l'API quand le cache est actif).
+    L'API ne répond donc jamais 304 : appelée directement (uvicorn sans
+    nginx), elle renvoie toujours 200 avec la réponse entière.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if (
+            DATA_VERSION_ETAG is None
+            or scope["type"] != "http"
+            or scope["method"] != "GET"
+            or scope["path"] == "/health"
+        ):
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_etag(message):
+            if message["type"] == "http.response.start" and message["status"] == 200:
+                headers = [
+                    (name, value)
+                    for name, value in message.get("headers", [])
+                    if name.lower() != b"etag"
+                ]
+                headers.append((b"etag", DATA_VERSION_ETAG))
+                message = dict(message, headers=headers)
+            await send(message)
+
+        await self.app(scope, receive, send_with_etag)
+
+
 app = FastAPI(**app_params)
+# Ajouté en premier, donc le plus à l'intérieur : GZip et CORS gardent l'ETag ;
+# HeadAsGetMiddleware (le plus à l'extérieur) a déjà changé HEAD en GET.
+app.add_middleware(DataVersionEtagMiddleware)
 app.add_middleware(SplitCommaListParamsMiddleware)
+# Compression gzip des réponses (clients qui envoient Accept-Encoding: gzip).
+# Niveau 1 : mesuré sur du GeoJSON, 2,5x plus petit contre 2,6x au niveau 9
+# (défaut de Starlette), mais 15 fois plus rapide (86 Mo/s contre 6 : la
+# réponse de 727 Mo prendrait 2 min au niveau 9). Au-delà de 128 Ko, Starlette
+# compresse dans un thread. nginx (nginx/templates) met en cache la version
+# compressée et la décompresse pour les clients sans gzip.
+GZIP_COMPRESS_LEVEL = 1
+app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=GZIP_COMPRESS_LEVEL)
+# CORS : API publique, sans cookies ni authentification, donc toute origine
+# ("*", constant : ne fragmente pas le cache). Ces en-têtes ne sont envoyés que
+# si la requête porte un Origin ; derrière nginx, c'est nginx qui les ajoute à
+# toutes les réponses, cache compris (HEAD-PREFLY.md, nginx/templates).
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["GET", "HEAD", "OPTIONS"],
+    allow_headers=["*"],
+    expose_headers=["X-Cache-Status"],
+    max_age=86400,
+)
 
 if SQLALCHEMY_MONITOR_GLOBAL:
+    # Import ici : outil de diagnostic, absent de requirements-api.txt (image
+    # de l'API) ; l'installer (requirements.txt) pour activer cette option.
+    try:
+        from fastapi_sqlalchemy_monitor import SQLAlchemyMonitor
+        from fastapi_sqlalchemy_monitor.action import (
+            PrintStatistics,
+            WarnMaxTotalInvocation,
+        )
+    except ImportError as exc:
+        raise RuntimeError(
+            "SQLALCHEMY_MONITOR_GLOBAL est activé mais fastapi-sqlalchemy-monitor "
+            "n'est pas installé : option de diagnostic, absente de l'image de "
+            "l'API (requirements-api.txt) ; l'installer avec requirements.txt "
+            "ou désactiver l'option."
+        ) from exc
+
     app.add_middleware(
         SQLAlchemyMonitor,
         engine=engine,
@@ -178,6 +337,39 @@ if SQLALCHEMY_MONITOR_GLOBAL:
             WarnMaxTotalInvocation(max_invocations=10),  # Warn if too many queries
             PrintStatistics(),  # Print statistics after each request
         ],
+    )
+
+# Ajouté en dernier, donc le plus à l'extérieur : les autres middlewares et le
+# routage voient un GET.
+app.add_middleware(HeadAsGetMiddleware)
+
+
+def error_reference() -> str:
+    """Référence courte d'une erreur, donnée au client et écrite dans le journal."""
+    return secrets.token_hex(4)
+
+
+def server_error(e: Exception) -> HTTPException:
+    """
+    Erreur inattendue d'un endpoint : 503 si la requête SQL a dépassé
+    SQLITE_QUERY_TIMEOUT (app/database.py), sinon 500.
+
+    Le détail de l'exception (requête SQL, noms de tables, messages SQLite) est
+    écrit dans le journal avec la trace, jamais envoyé au client : il reçoit un
+    message générique et une référence pour retrouver l'erreur dans le journal.
+    """
+    reference = error_reference()
+    if is_query_timeout(e):
+        logger.warning("Requête interrompue (délai dépassé) [ref %s]: %s", reference, e)
+        return HTTPException(
+            status_code=503,
+            detail="La requête a dépassé le temps maximal autorisé "
+            f"(référence : {reference}).",
+        )
+    logger.error("Erreur serveur [ref %s]", reference, exc_info=e)
+    return HTTPException(
+        status_code=500,
+        detail=f"Erreur interne du serveur (référence : {reference}).",
     )
 
 
@@ -222,20 +414,31 @@ async def root():
     }
 
 
+# Endpoints en « def » (pas « async def ») : leurs requêtes SQLite sont
+# synchrones. En « async def », elles s'exécuteraient dans la boucle
+# d'événements, qui ne traiterait plus aucune autre requête pendant ce temps
+# (une requête lourde bloquait tout le worker). En « def », FastAPI les exécute
+# dans son pool de threads (40 par défaut) et sqlite3 libère le GIL pendant les
+# requêtes : elles tournent en parallèle. Voir DB_POOL_SIZE (app/database.py).
+
+
 @app.get("/health", tags=["Health"])
-async def health_check(db: Session = Depends(get_db)):
+def health_check(db: Session = Depends(get_db)):
     """Health check endpoint"""
     try:
         # Test database connection
         db.execute(text("SELECT 1"))
         return {"status": "healthy", "database": "connected"}
     except Exception as e:
+        # Détail dans le journal seulement (voir server_error).
+        reference = error_reference()
+        logger.error("Health check en échec [ref %s]", reference, exc_info=e)
         return JSONResponse(
             status_code=503,
             content={
                 "status": "unhealthy",
                 "database": "disconnected",
-                "error": str(e),
+                "reference": reference,
             },
         )
 
@@ -251,8 +454,8 @@ async def health_check(db: Session = Depends(get_db)):
     tags=["Communes"],
     summary="Récupérer les informations concernant une commune",
 )
-async def get_commune_by_code(
-    code: str,
+def get_commune_by_code(
+    code: CodePath,
     fields: Optional[list[CommuneField]] = Depends(get_commune_fields),
     geometry: CommuneGeometryOrCentre = CommuneGeometry.centre,
     format: JsonOrGeojson = "json",
@@ -277,7 +480,7 @@ async def get_commune_by_code(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erreur serveur: {str(e)}")
+        raise server_error(e)
 
 
 @app.get(
@@ -291,7 +494,7 @@ async def get_commune_by_code(
     tags=["Communes"],
     summary="Recherche des communes",
 )
-async def list_communes(
+def list_communes(
     nom: Optional[str] = COMMUNE_LIST_PARAMS["nom"],
     lat: Optional[float] = COMMUNE_LIST_PARAMS["lat"],
     lon: Optional[float] = COMMUNE_LIST_PARAMS["lon"],
@@ -318,7 +521,8 @@ async def list_communes(
     """
     Lister les communes (type **COM**).
 
-    Recherche **nom** : tri par pertinence, champ `_score` (0–1, absolu).
+    Recherche **nom** : nom exact en tête puis tri par pertinence, champ
+    `_score` (score de l'API historique).
     """
     try:
         dep_code = resolve_code_departement_filter(codeDepartement)
@@ -349,7 +553,7 @@ async def list_communes(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erreur serveur: {str(e)}")
+        raise server_error(e)
 
 
 @app.get(
@@ -366,8 +570,8 @@ async def list_communes(
     tags=["Communes associées et déléguées"],
     summary="Récupérer les informations concernant une commune associée ou déléguée",
 )
-async def get_commune_associee_deleguee_by_code(
-    code: str,
+def get_commune_associee_deleguee_by_code(
+    code: CodePath,
     fields: CommuneAssocieeDelegueeFields = None,
     geometry: CommuneAssocieeDelegueeGeometryOrCentre = CommuneAssocieeDelegueeGeometry.centre,
     format: JsonOrGeojson = "json",
@@ -389,7 +593,7 @@ async def get_commune_associee_deleguee_by_code(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erreur serveur: {str(e)}")
+        raise server_error(e)
 
 
 @app.get(
@@ -403,13 +607,14 @@ async def get_commune_associee_deleguee_by_code(
     tags=["Communes associées et déléguées"],
     summary="Recherche des communes associées et/ou déléguées",
 )
-async def list_communes_associees_deleguees(
+def list_communes_associees_deleguees(
     nom: Optional[str] = COMMUNE_LIST_PARAMS["nom"],
     lat: Optional[float] = COMMUNE_LIST_PARAMS["lat"],
     lon: Optional[float] = COMMUNE_LIST_PARAMS["lon"],
     chefLieu: Optional[str] = Query(
         None,
         description="Code INSEE de la commune chef-lieu (COMD/COMA)",
+        max_length=CODE_MAX_LENGTH,
     ),
     codeDepartement: Optional[str] = COMMUNE_LIST_PARAMS["codeDepartement"],
     codeRegion: Optional[str] = COMMUNE_LIST_PARAMS["codeRegion"],
@@ -425,7 +630,8 @@ async def list_communes_associees_deleguees(
     Lister les communes associées (**COMA**) et déléguées (**COMD**).
 
     Champs ignorés dans `fields` : siren, population, codesPostaux, zone.
-    Recherche **nom** : tri par pertinence, champ `_score` (0–1, absolu).
+    Recherche **nom** : nom exact en tête puis tri par pertinence, champ
+    `_score` (score de l'API historique).
     """
     try:
         dep_code = resolve_code_departement_filter(codeDepartement)
@@ -449,7 +655,7 @@ async def list_communes_associees_deleguees(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erreur serveur: {str(e)}")
+        raise server_error(e)
 
 
 @app.get(
@@ -462,7 +668,7 @@ async def list_communes_associees_deleguees(
     tags=["Départements"],
     summary="Recherche des départements",
 )
-async def list_departements(
+def list_departements(
     nom: Optional[str] = DEPARTEMENT_LIST_PARAMS["nom"],
     zone: Optional[list[str]] = DEPARTEMENT_LIST_PARAMS["zone"],
     code: Optional[str] = DEPARTEMENT_LIST_PARAMS["code"],
@@ -478,7 +684,8 @@ async def list_departements(
     Lister les départements.
 
     Par défaut : **nom**, **code**, **codeRegion**.
-    Recherche **nom** : tri par pertinence, champ `_score` (0–1, absolu).
+    Recherche **nom** : nom exact en tête puis tri par pertinence, champ
+    `_score` (score de l'API historique).
     """
     try:
         content = list_departement_entities(
@@ -497,7 +704,7 @@ async def list_departements(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erreur serveur: {str(e)}")
+        raise server_error(e)
 
 
 @app.get(
@@ -511,13 +718,11 @@ async def list_departements(
     tags=["Départements", "Communes"],
     summary="Renvoie les communes d'un département",
 )
-async def list_departement_communes(
-    code: str,
-    nom: Optional[str] = COMMUNE_LIST_PARAMS["nom"],
+def list_departement_communes(
+    code: CodePath,
     codePostal: Optional[str] = COMMUNE_LIST_PARAMS["codePostal"],
     codeRegion: Optional[str] = COMMUNE_LIST_PARAMS["codeRegion"],
     fields: Optional[list[CommuneField]] = Depends(get_commune_fields),
-    boost: Optional[str] = COMMUNE_LIST_PARAMS["boost"],
     limit: Optional[int] = COMMUNE_LIST_PARAMS["limit"],
     offset: int = COMMUNE_LIST_PARAMS["offset"],
     format: FormatOrJson = Format.json,
@@ -525,7 +730,9 @@ async def list_departement_communes(
     db: Session = Depends(get_db),
 ):
     """
-    Communes du département (type **COM**), mêmes propriétés et filtres que `GET /communes`.
+    Communes du département (type **COM**), mêmes propriétés et filtres que `GET /communes`,
+    sans recherche par nom : `nom` et `boost` sont ignorés (comme sur les listes
+    imbriquées de l'API historique).
     """
     try:
         if not departement_exists(db, code):
@@ -536,12 +743,10 @@ async def list_departement_communes(
         content = list_commune_entities(
             db,
             COMMUNES_CONFIG,
-            nom=nom,
             code_postal=codePostal,
             code_departement=code,
             region=codeRegion,
             fields=normalize_commune_fields(fields),
-            boost=boost,
             limit=limit,
             offset=offset,
             format=format,
@@ -551,7 +756,7 @@ async def list_departement_communes(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erreur serveur: {str(e)}")
+        raise server_error(e)
 
 
 @app.get(
@@ -565,11 +770,12 @@ async def list_departement_communes(
     tags=["Départements"],
     summary="Récupérer les informations concernant un département",
 )
-async def get_departement_by_code(
-    code: str,
+def get_departement_by_code(
+    code: CodePath,
     fields: Optional[list[str]] = Query(
         None,
         description="Champs à inclure, séparés par des virgules (json et geojson)",
+        max_length=LIST_MAX_VALUES,
     ),
     format: JsonOrGeojson = "json",
     geometry: DepartementGeometryOrCentre = DepartementGeometry.centre,
@@ -586,7 +792,7 @@ async def get_departement_by_code(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erreur serveur: {str(e)}")
+        raise server_error(e)
 
 
 @app.get(
@@ -599,14 +805,14 @@ async def get_departement_by_code(
     tags=["Régions"],
     summary="Recherche des régions",
 )
-async def list_regions(
+def list_regions(
     nom: Optional[str] = REGION_LIST_PARAMS["nom"],
     zone: Optional[list[str]] = REGION_LIST_PARAMS["zone"],
     code: Optional[str] = REGION_LIST_PARAMS["code"],
     fields: Optional[list[str]] = REGION_LIST_PARAMS["fields"],
     format: FormatOrJson = Format.json,
     geometry: RegionGeometryOrCentre = RegionGeometry.centre,
-    limit: int = REGION_LIST_PARAMS["limit"],
+    limit: Optional[int] = REGION_LIST_PARAMS["limit"],
     offset: int = REGION_LIST_PARAMS["offset"],
     db: Session = Depends(get_db),
 ):
@@ -614,7 +820,8 @@ async def list_regions(
     Lister les régions.
 
     Par défaut : **nom**, **code**.
-    Recherche **nom** : tri par pertinence, champ `_score` (0–1, absolu).
+    Recherche **nom** : nom exact en tête puis tri par pertinence, champ
+    `_score` (score de l'API historique).
     """
     try:
         content = list_region_entities(
@@ -632,7 +839,7 @@ async def list_regions(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erreur serveur: {str(e)}")
+        raise server_error(e)
 
 
 @app.get(
@@ -645,9 +852,8 @@ async def list_regions(
     tags=["Régions", "Départements"],
     summary="Renvoie les départements d'une région",
 )
-async def list_region_departements(
-    code: str,
-    nom: Optional[str] = DEPARTEMENT_LIST_PARAMS["nom"],
+def list_region_departements(
+    code: CodePath,
     fields: Optional[list[str]] = DEPARTEMENT_LIST_PARAMS["fields"],
     limit: Optional[int] = DEPARTEMENT_LIST_PARAMS["limit"],
     offset: int = DEPARTEMENT_LIST_PARAMS["offset"],
@@ -657,6 +863,7 @@ async def list_region_departements(
 ):
     """
     Départements de la région. Par défaut : **nom**, **code**, **codeRegion**.
+    Sans recherche par nom : `nom` est ignoré (comme l'API historique).
     """
     try:
         if not region_exists(db, code):
@@ -666,7 +873,6 @@ async def list_region_departements(
             )
         content = list_departement_entities(
             db,
-            nom=nom,
             region=code,
             fields=fields,
             limit=limit,
@@ -678,7 +884,7 @@ async def list_region_departements(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erreur serveur: {str(e)}")
+        raise server_error(e)
 
 
 @app.get(
@@ -692,13 +898,11 @@ async def list_region_departements(
     tags=["Régions", "Communes"],
     summary="Renvoie les communes d'une région",
 )
-async def list_region_communes(
-    code: str,
-    nom: Optional[str] = COMMUNE_LIST_PARAMS["nom"],
+def list_region_communes(
+    code: CodePath,
     codePostal: Optional[str] = COMMUNE_LIST_PARAMS["codePostal"],
     codeDepartement: Optional[str] = COMMUNE_LIST_PARAMS["codeDepartement"],
     fields: Optional[list[CommuneField]] = Depends(get_commune_fields),
-    boost: Optional[str] = COMMUNE_LIST_PARAMS["boost"],
     limit: Optional[int] = COMMUNE_LIST_PARAMS["limit"],
     offset: int = COMMUNE_LIST_PARAMS["offset"],
     format: FormatOrJson = Format.json,
@@ -706,7 +910,9 @@ async def list_region_communes(
     db: Session = Depends(get_db),
 ):
     """
-    Communes de la région (type **COM**), mêmes propriétés et filtres que `GET /communes`.
+    Communes de la région (type **COM**), mêmes propriétés et filtres que `GET /communes`,
+    sans recherche par nom : `nom` et `boost` sont ignorés (comme sur les listes
+    imbriquées de l'API historique).
     """
     try:
         if not region_exists(db, code):
@@ -718,12 +924,10 @@ async def list_region_communes(
         content = list_commune_entities(
             db,
             COMMUNES_CONFIG,
-            nom=nom,
             code_postal=codePostal,
             code_departement=dep_code,
             region=code,
             fields=normalize_commune_fields(fields),
-            boost=boost,
             limit=limit,
             offset=offset,
             format=format,
@@ -733,7 +937,7 @@ async def list_region_communes(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erreur serveur: {str(e)}")
+        raise server_error(e)
 
 
 @app.get(
@@ -747,11 +951,12 @@ async def list_region_communes(
     tags=["Régions"],
     summary="Récupérer les informations concernant une région",
 )
-async def get_region_by_code(
-    code: str,
+def get_region_by_code(
+    code: CodePath,
     fields: Optional[list[str]] = Query(
         None,
         description="Champs à inclure, séparés par des virgules (json et geojson)",
+        max_length=LIST_MAX_VALUES,
     ),
     format: JsonOrGeojson = "json",
     geometry: RegionGeometryOrCentre = RegionGeometry.centre,
@@ -768,7 +973,7 @@ async def get_region_by_code(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erreur serveur: {str(e)}")
+        raise server_error(e)
 
 
 @app.get(
@@ -781,13 +986,14 @@ async def get_region_by_code(
     tags=["EPCI"],
     summary="Recherche des EPCI",
 )
-async def list_epcis(
+def list_epcis(
     nom: Optional[str] = EPCI_LIST_PARAMS["nom"],
     code: Optional[str] = EPCI_LIST_PARAMS["code"],
     type: Optional[list[EpciNature]] = EPCI_LIST_PARAMS["type"],
     fields: Optional[list[str]] = EPCI_LIST_PARAMS["fields"],
     codeDepartement: Optional[str] = EPCI_LIST_PARAMS["codeDepartement"],
     codeRegion: Optional[str] = EPCI_LIST_PARAMS["codeRegion"],
+    boost: Optional[str] = EPCI_LIST_PARAMS["boost"],
     limit: Optional[int] = EPCI_LIST_PARAMS["limit"],
     offset: int = EPCI_LIST_PARAMS["offset"],
     format: FormatOrJson = Format.json,
@@ -800,7 +1006,8 @@ async def list_epcis(
     Filtre **type** : une ou plusieurs natures juridiques parmi CA, CU, CC,
     MET69, METRO (ex. `type=CA,CU`).
     Par défaut : **nom**, **code**, **codesDepartements**, **codesRegions**, **population**.
-    Recherche **nom** : tri par pertinence, champ `_score` (0–1, absolu).
+    Recherche **nom** : nom exact en tête puis tri par pertinence, champ
+    `_score` (score de l'API historique).
     """
     try:
         content = list_epci_entities(
@@ -815,12 +1022,13 @@ async def list_epcis(
             geometry=geometry,
             limit=limit,
             offset=offset,
+            boost=boost,
         )
         return json_text_response(content)
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erreur serveur: {str(e)}")
+        raise server_error(e)
 
 
 @app.get(
@@ -834,12 +1042,10 @@ async def list_epcis(
     tags=["EPCI", "Communes"],
     summary="Renvoie les communes d'un EPCI",
 )
-async def list_epci_communes(
-    code: str,
-    nom: Optional[str] = COMMUNE_LIST_PARAMS["nom"],
+def list_epci_communes(
+    code: CodePath,
     codePostal: Optional[str] = COMMUNE_LIST_PARAMS["codePostal"],
     fields: Optional[list[CommuneField]] = Depends(get_commune_fields),
-    boost: Optional[str] = COMMUNE_LIST_PARAMS["boost"],
     limit: Optional[int] = COMMUNE_LIST_PARAMS["limit"],
     offset: int = COMMUNE_LIST_PARAMS["offset"],
     format: FormatOrJson = Format.json,
@@ -847,7 +1053,9 @@ async def list_epci_communes(
     db: Session = Depends(get_db),
 ):
     """
-    Communes membres de l'EPCI (type **COM**), mêmes propriétés et filtres que `GET /communes`.
+    Communes membres de l'EPCI (type **COM**), mêmes propriétés et filtres que `GET /communes`,
+    sans recherche par nom : `nom` et `boost` sont ignorés (comme sur les listes
+    imbriquées de l'API historique).
     Champ **competences** (`fields=competences`) : compétences OUI depuis **interco_commune**.
     """
     try:
@@ -855,12 +1063,10 @@ async def list_epci_communes(
         content = list_commune_entities(
             db,
             COMMUNES_CONFIG,
-            nom=nom,
             code_postal=codePostal,
             commune_codes=commune_codes,
             interco_code=code,
             fields=normalize_commune_fields(fields),
-            boost=boost,
             limit=limit,
             offset=offset,
             format=format,
@@ -870,7 +1076,7 @@ async def list_epci_communes(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erreur serveur: {str(e)}")
+        raise server_error(e)
 
 
 @app.get(
@@ -888,11 +1094,12 @@ async def list_epci_communes(
     tags=["EPCI"],
     summary="Récupérer les informations concernant un EPCI",
 )
-async def get_epci_by_code(
-    code: str,
+def get_epci_by_code(
+    code: CodePath,
     fields: Optional[list[str]] = Query(
         None,
         description="Champs à inclure, séparés par des virgules (json et geojson)",
+        max_length=LIST_MAX_VALUES,
     ),
     format: JsonOrGeojson = "json",
     geometry: IntercommunaliteGeometryOrCentre = IntercommunaliteGeometry.centre,
@@ -909,7 +1116,7 @@ async def get_epci_by_code(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erreur serveur: {str(e)}")
+        raise server_error(e)
 
 
 @app.get(
@@ -921,7 +1128,7 @@ async def get_epci_by_code(
     response_model_exclude_unset=True,
     tags=["Intercommunalités"],
 )
-async def list_intercommunalites(
+def list_intercommunalites(
     nom: Optional[str] = INTERCOMMUNALITE_LIST_PARAMS["nom"],
     type: Optional[list[str]] = INTERCOMMUNALITE_LIST_PARAMS["type"],
     codeDepartement: Optional[str] = INTERCOMMUNALITE_LIST_PARAMS["codeDepartement"],
@@ -939,7 +1146,8 @@ async def list_intercommunalites(
     Par défaut : **nom**, **code**.
     Filtre **type** : une ou plusieurs natures juridiques (CC, CA, CU, METRO,
     SIVOM, etc. ; ex. `type=SIVU,SIVOM`).
-    Recherche **nom** : tri par pertinence, champ `_score` (0–1, absolu).
+    Recherche **nom** : nom exact en tête puis tri par pertinence, champ
+    `_score` (score de l'API historique).
     """
     try:
         content = list_intercommunalite_entities(
@@ -958,7 +1166,7 @@ async def list_intercommunalites(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erreur serveur: {str(e)}")
+        raise server_error(e)
 
 
 @app.get(
@@ -971,12 +1179,10 @@ async def list_intercommunalites(
     response_model_exclude_unset=True,
     tags=["Intercommunalités", "Communes"],
 )
-async def list_groupement_communes(
-    code: str,
-    nom: Optional[str] = COMMUNE_LIST_PARAMS["nom"],
+def list_groupement_communes(
+    code: CodePath,
     codePostal: Optional[str] = COMMUNE_LIST_PARAMS["codePostal"],
     fields: Optional[list[CommuneField]] = Depends(get_commune_fields),
-    boost: Optional[str] = COMMUNE_LIST_PARAMS["boost"],
     limit: Optional[int] = COMMUNE_LIST_PARAMS["limit"],
     offset: int = COMMUNE_LIST_PARAMS["offset"],
     format: FormatOrJson = Format.json,
@@ -985,7 +1191,9 @@ async def list_groupement_communes(
 ):
     """
     Communes liées au groupement via **interco_commune** (type **COM**),
-    mêmes propriétés et filtres que `GET /communes`.
+    mêmes propriétés et filtres que `GET /communes`,
+    sans recherche par nom : `nom` et `boost` sont ignorés (comme sur les listes
+    imbriquées de l'API historique).
     Champ **competences** (`fields=competences`) : compétences OUI depuis **interco_commune**.
     """
     try:
@@ -993,12 +1201,10 @@ async def list_groupement_communes(
         content = list_commune_entities(
             db,
             COMMUNES_CONFIG,
-            nom=nom,
             code_postal=codePostal,
             commune_codes=commune_codes,
             interco_code=code,
             fields=normalize_commune_fields(fields),
-            boost=boost,
             limit=limit,
             offset=offset,
             format=format,
@@ -1008,7 +1214,7 @@ async def list_groupement_communes(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erreur serveur: {str(e)}")
+        raise server_error(e)
 
 
 @app.get(
@@ -1024,11 +1230,12 @@ async def list_groupement_communes(
     },
     tags=["Intercommunalités"],
 )
-async def get_intercommunalite_by_code(
-    code: str,
+def get_intercommunalite_by_code(
+    code: CodePath,
     fields: Optional[list[str]] = Query(
         None,
         description="Champs à inclure, séparés par des virgules (json et geojson)",
+        max_length=LIST_MAX_VALUES,
     ),
     format: JsonOrGeojson = "json",
     geometry: IntercommunaliteGeometryOrCentre = IntercommunaliteGeometry.centre,
@@ -1051,7 +1258,7 @@ async def get_intercommunalite_by_code(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erreur serveur: {str(e)}")
+        raise server_error(e)
 
 
 @app.get(
@@ -1063,7 +1270,7 @@ async def get_intercommunalite_by_code(
     response_model_exclude_unset=True,
     tags=["AOM"],
 )
-async def list_aom(
+def list_aom(
     nom: Optional[str] = AOM_LIST_PARAMS["nom"],
     fields: Optional[list[str]] = AOM_LIST_PARAMS["fields"],
     format: FormatOrJson = Format.json,
@@ -1076,7 +1283,8 @@ async def list_aom(
     Lister les AOM (Autorités Organisatrices de Mobilité).
 
     Par défaut : **nom**, **code**, **nbCommunes**, **codesDepartements**, **codesRegions**.
-    Recherche **nom** : tri par pertinence, champ `_score` (0–1, absolu).
+    Recherche **nom** : nom exact en tête puis tri par pertinence, champ
+    `_score` (score de l'API historique).
     """
     try:
         content = list_aom_entities(
@@ -1092,7 +1300,7 @@ async def list_aom(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erreur serveur: {str(e)}")
+        raise server_error(e)
 
 
 @app.get(
@@ -1105,14 +1313,12 @@ async def list_aom(
     response_model_exclude_unset=True,
     tags=["AOM", "Communes"],
 )
-async def list_aom_communes(
-    code: str,
-    nom: Optional[str] = COMMUNE_LIST_PARAMS["nom"],
+def list_aom_communes(
+    code: CodePath,
     codePostal: Optional[str] = COMMUNE_LIST_PARAMS["codePostal"],
     codeDepartement: Optional[str] = COMMUNE_LIST_PARAMS["codeDepartement"],
     codeRegion: Optional[str] = COMMUNE_LIST_PARAMS["codeRegion"],
     fields: Optional[list[CommuneField]] = Depends(get_commune_fields),
-    boost: Optional[str] = COMMUNE_LIST_PARAMS["boost"],
     limit: Optional[int] = COMMUNE_LIST_PARAMS["limit"],
     offset: int = COMMUNE_LIST_PARAMS["offset"],
     format: FormatOrJson = Format.json,
@@ -1120,7 +1326,9 @@ async def list_aom_communes(
     db: Session = Depends(get_db),
 ):
     """
-    Communes membres de l'AOM (type **COM**), mêmes propriétés et filtres que `GET /communes`.
+    Communes membres de l'AOM (type **COM**), mêmes propriétés et filtres que `GET /communes`,
+    sans recherche par nom : `nom` et `boost` sont ignorés (comme sur les listes
+    imbriquées de l'API historique).
     """
     try:
         commune_codes = get_aom_commune_codes(db, code)
@@ -1128,13 +1336,11 @@ async def list_aom_communes(
         content = list_commune_entities(
             db,
             COMMUNES_CONFIG,
-            nom=nom,
             code_postal=codePostal,
             code_departement=dep_code,
             region=codeRegion,
             commune_codes=commune_codes,
             fields=normalize_commune_fields(fields),
-            boost=boost,
             limit=limit,
             offset=offset,
             format=format,
@@ -1144,7 +1350,7 @@ async def list_aom_communes(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erreur serveur: {str(e)}")
+        raise server_error(e)
 
 
 @app.get(
@@ -1157,11 +1363,12 @@ async def list_aom_communes(
     },
     tags=["AOM"],
 )
-async def get_aom_by_code(
-    code: str,
+def get_aom_by_code(
+    code: CodePath,
     fields: Optional[list[str]] = Query(
         None,
         description="Champs à inclure, séparés par des virgules (json et geojson)",
+        max_length=LIST_MAX_VALUES,
     ),
     format: JsonOrGeojson = "json",
     geometry: AomGeometryOrCentre = AomGeometry.centre,
@@ -1178,11 +1385,11 @@ async def get_aom_by_code(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erreur serveur: {str(e)}")
+        raise server_error(e)
 
 
 @app.get("/stats", tags=["Statistics"])
-async def get_statistics(db: Session = Depends(get_db)):
+def get_statistics(db: Session = Depends(get_db)):
     """
     Obtenir des statistiques sur les données
     """
@@ -1228,7 +1435,7 @@ async def get_statistics(db: Session = Depends(get_db)):
         }
 
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erreur serveur: {str(e)}")
+        raise server_error(e)
 
 
 if __name__ == "__main__":

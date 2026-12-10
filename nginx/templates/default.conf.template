@@ -1,0 +1,178 @@
+# Reverse proxy nginx devant l'API, avec cache. Voir NGINX.md.
+#
+# Modèle traité au démarrage par l'image officielle nginx (envsubst) : les
+# variables ${NGINX_*} et ${DATA_VERSION} viennent de docker-compose.yml, les
+# variables nginx ($host, $uri...) restent telles quelles. Le résultat remplace
+# /etc/nginx/conf.d/default.conf, inclus dans le bloc http.
+
+server_tokens off;
+
+# --- Cache ------------------------------------------------------------------
+# Les données ne changent qu'à chaque reconstruction de la base : on met en
+# cache tout GET, quels que soient ses paramètres. La clé commence par
+# DATA_VERSION : changer cette valeur au déploiement d'une nouvelle base rend
+# toutes les entrées obsolètes (évincées ensuite par inactive / max_size).
+proxy_cache_path /var/cache/nginx/api levels=1:2 keys_zone=api_cache:50m
+                 max_size=${NGINX_CACHE_MAX_SIZE} inactive=${NGINX_CACHE_VALID}
+                 use_temp_path=off;
+
+# Pas de cache pour /health (doit refléter l'état réel de l'API).
+map $uri $api_no_cache {
+    default  0;
+    /health  1;
+}
+map $uri $api_cache_control {
+    default  "public, max-age=${NGINX_CLIENT_MAX_AGE}";
+    /health  "no-store";
+}
+
+# --- Limites par IP -----------------------------------------------------------
+# - connexions simultanées : sur toutes les requêtes (serveur public) ;
+# - débit : seulement sur les requêtes qui vont à l'API, c'est-à-dire absentes
+#   du cache (serveur interne plus bas). Une réponse en cache ne coûte presque
+#   rien et n'est pas limitée en débit.
+# Derrière un autre proxy (HTTPS en amont), toutes les requêtes viennent de
+# lui : configurer set_real_ip_from / real_ip_header avant la mise en
+# production, sinon tous les clients partagent les mêmes limites.
+limit_conn_zone $binary_remote_addr zone=api_conn_per_ip:10m;
+# Clé : IP du client transmise par le serveur public (X-Real-IP).
+limit_req_zone  $http_x_real_ip zone=api_req_per_ip:10m rate=${NGINX_RATE_LIMIT};
+
+log_format api_cache '$remote_addr [$time_local] "$request" $status '
+                     '$body_bytes_sent cache=$upstream_cache_status '
+                     'rt=$request_time urt=$upstream_response_time';
+
+upstream api {
+    server api:8000;
+    # Connexions gardées ouvertes vers l'API, par processus nginx : rester
+    # bien en dessous de UVICORN_LIMIT_CONCURRENCY (100 par worker uvicorn).
+    keepalive 8;
+}
+
+server {
+    listen 8000;
+    access_log /var/log/nginx/access.log api_cache;
+
+    # L'API ne reçoit que des GET (et HEAD).
+    client_max_body_size 16k;
+    # Taille de la ligne de requête (URL et query string) et de chaque ligne
+    # d'en-tête : 4 Ko au lieu de 8 Ko par défaut (SECURITY.md, point 7) ;
+    # les URL réelles font moins de 200 caractères. Au-delà : 414 pour l'URL,
+    # 400 pour un en-tête. Pris en compte car ce serveur est celui par défaut
+    # du port 8000.
+    large_client_header_buffers 4 4k;
+
+    limit_conn      api_conn_per_ip ${NGINX_CONN_PER_IP};
+    limit_conn_status 429;
+
+    location / {
+        # Préflight CORS (navigateur, avant une requête avec un en-tête non
+        # standard) : répondu par nginx, sans l'API ni le cache. API publique
+        # sans cookies : toute origine, et les en-têtes demandés sont acceptés
+        # (l'API n'en lit aucun). Voir HEAD-PREFLY.md.
+        if ($request_method = OPTIONS) {
+            add_header Access-Control-Allow-Origin "*";
+            add_header Access-Control-Allow-Methods "GET, HEAD, OPTIONS";
+            add_header Access-Control-Allow-Headers $http_access_control_request_headers;
+            add_header Access-Control-Max-Age 86400;
+            add_header Vary "Access-Control-Request-Headers";
+            return 204;
+        }
+        # GET (et HEAD) seulement. OPTIONS doit figurer ici : limit_except est
+        # appliqué avant le if ci-dessus.
+        limit_except GET OPTIONS { deny all; }
+
+        # Requêtes absentes du cache : vers le serveur interne (limite de
+        # débit), qui les transmet à l'API.
+        proxy_pass http://127.0.0.1:8001;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        # Host tel qu'envoyé par le client, port compris : FastAPI s'en sert
+        # pour ses redirections (/communes/ -> /communes).
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        # Compression : l'API compresse (gzip niveau 1), nginx lui demande
+        # toujours la version gzip et n'en garde donc qu'une copie par URL. Les
+        # clients qui n'acceptent pas gzip reçoivent la version décompressée
+        # (gunzip). Pas de recompression par nginx.
+        proxy_set_header Accept-Encoding gzip;
+        gunzip on;
+        gzip off;
+
+        proxy_cache api_cache;
+        proxy_cache_key "${DATA_VERSION}|$uri|$args";
+        # HEAD est transmis à l'API en GET (proxy_cache_convert_head) : même entrée.
+        proxy_cache_methods GET HEAD;
+        # Réponses qui ne dépendent que des données. Jamais les 5xx (délai SQL
+        # dépassé, limite de concurrence, erreur serveur).
+        proxy_cache_valid 200 400 404 422 ${NGINX_CACHE_VALID};
+        proxy_cache_bypass $api_no_cache;
+        proxy_no_cache     $api_no_cache;
+        # Une seule copie par URL même si l'API envoie Vary: Accept-Encoding
+        # (la requête vers l'API demande toujours gzip).
+        proxy_ignore_headers Vary;
+        # CORS : nginx ajoute ses propres en-têtes (plus bas), constants ; ceux
+        # de l'API (envoyés seulement si la requête a un Origin) sont retirés,
+        # sinon une entrée remplie par curl serait servie aux navigateurs sans
+        # en-tête CORS, et deux Access-Control-Allow-Origin seraient rejetés.
+        proxy_hide_header Access-Control-Allow-Origin;
+        proxy_hide_header Access-Control-Expose-Headers;
+        # Vary de l'API (Accept-Encoding, Origin) remplacé : la réponse ne
+        # dépend plus de l'origine, seulement de gzip ou non.
+        proxy_hide_header Vary;
+
+        # 20 clients sur la même URL absente du cache : une seule requête va à
+        # l'API, les autres attendent sa réponse. Au-dessus des 60 s du délai
+        # SQL de l'API (SQLITE_QUERY_TIMEOUT).
+        proxy_cache_lock on;
+        proxy_cache_lock_timeout 150s;
+        proxy_cache_lock_age 150s;
+
+        # API lente, surchargée ou arrêtée : servir la copie déjà en cache.
+        proxy_cache_use_stale error timeout updating http_500 http_502 http_503 http_504;
+        proxy_cache_background_update on;
+
+        proxy_connect_timeout 5s;
+        proxy_read_timeout 180s;
+        # Les grosses réponses (jusqu'à ~300 Mo compressés) passent par un
+        # fichier temporaire : nginx libère vite le worker uvicorn puis envoie
+        # la réponse au client à son rythme.
+        proxy_buffering on;
+        proxy_max_temp_file_size 4096m;
+
+        # CORS sur toutes les réponses, cache et erreurs compris. Répété ici :
+        # add_header n'est pas hérité par un bloc qui a ses propres add_header.
+        add_header Access-Control-Allow-Origin "*" always;
+        add_header Access-Control-Expose-Headers "X-Cache-Status" always;
+        add_header Vary "Accept-Encoding" always;
+        add_header X-Cache-Status $upstream_cache_status always;
+        add_header Cache-Control $api_cache_control;
+    }
+}
+
+# Serveur interne, joignable seulement depuis le conteneur : reçoit les
+# requêtes absentes du cache, applique la limite de débit par IP du client,
+# puis les transmet à l'API. Au-delà : 429, jamais mis en cache.
+server {
+    listen 127.0.0.1:8001;
+    access_log off;
+
+    limit_req zone=api_req_per_ip burst=${NGINX_RATE_BURST} nodelay;
+    limit_req_status 429;
+
+    location / {
+        proxy_pass http://api;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        # En-têtes du serveur public transmis tels quels (Host, X-Real-IP,
+        # X-Forwarded-*, Accept-Encoding: gzip).
+        proxy_set_header Host $http_host;
+        proxy_connect_timeout 5s;
+        proxy_read_timeout 180s;
+        # Pas de mise en mémoire tampon ici : le serveur public s'en charge.
+        proxy_buffering off;
+    }
+}

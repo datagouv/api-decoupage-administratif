@@ -2,15 +2,97 @@ services:
   api:
     build:
       context: .
-      dockerfile: dockerfile.local
+      dockerfile: Dockerfile
+      # Étape api du Dockerfile : l'image de l'API sans base. La construction
+      # de la base (étape build-data, très gourmande) n'est pas exécutée : la
+      # base construite en local est montée ci-dessous.
+      target: api
     container_name: apigeo2_api
     environment:
       DB_FILE: /app/data/apigeo.db
-    ports:
-      - "8000:8000"
+      # L'API n'est joignable que par nginx (pas de port publié) : uvicorn
+      # accepte ses en-têtes X-Forwarded-* et journalise l'IP du client.
+      FORWARDED_ALLOW_IPS: "*"
+      # ETag des réponses (W/"<DATA_VERSION>") : même valeur que la clé du
+      # cache nginx, qui répond 304 à If-None-Match (voir NGINX.md).
+      DATA_VERSION: ${DATA_VERSION:-dev}
+    # Plus de port publié sur l'hôte : tout passe par nginx.
+    expose:
+      - "8000"
     volumes:
-      # Base SQLite préparée en local (5_load_into_spatialite.py)
+      # Base SpatiaLite construite en local (build_data/7_load_into_spatialite.py)
       - ./data/apigeo.db:/app/data/apigeo.db:ro
       # Décommenter pour le dev hot-reload :
       # - ./app:/app/app
+    # Durcissement (SECURITY.md, point 11) : l'API tourne sans privilèges
+    # (USER 10001 dans le Dockerfile), sur un système de fichiers en lecture
+    # seule ; /tmp en mémoire (PROFILING), sans aucune capability Linux.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      # Pas de curl dans l'image de l'API : Python.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=5)"]
+      interval: 10s
+      timeout: 6s
+      retries: 3
+      start_period: 30s
     restart: unless-stopped
+
+  nginx:
+    # Version exacte et digest (SECURITY.md, point 11) ; à mettre à jour
+    # volontairement : docker buildx imagetools inspect nginx:<version>-alpine
+    image: nginx:1.30.8-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
+    container_name: apigeo2_nginx
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+    environment:
+      # Préfixe de la clé de cache : à changer à chaque nouvelle base
+      # (DATA_VERSION=2026-12-09 docker compose up -d). Les entrées de
+      # l'ancienne version ne sont plus servies.
+      DATA_VERSION: ${DATA_VERSION:-dev}
+      NGINX_CACHE_MAX_SIZE: ${NGINX_CACHE_MAX_SIZE:-20g}
+      # Durée de vie d'une entrée (et éviction si non demandée pendant ce temps).
+      NGINX_CACHE_VALID: ${NGINX_CACHE_VALID:-30d}
+      # Cache-Control envoyé aux clients (navigateurs, CDN), en secondes.
+      NGINX_CLIENT_MAX_AGE: ${NGINX_CLIENT_MAX_AGE:-3600}
+      # Limites par IP, au-delà 429 : débit des requêtes absentes du cache
+      # (celles qui vont à l'API), connexions simultanées pour toutes.
+      NGINX_RATE_LIMIT: ${NGINX_RATE_LIMIT:-20r/s}
+      NGINX_RATE_BURST: ${NGINX_RATE_BURST:-100}
+      NGINX_CONN_PER_IP: ${NGINX_CONN_PER_IP:-20}
+    volumes:
+      - ./nginx/templates:/etc/nginx/templates:ro
+      - nginx_cache:/var/cache/nginx
+    # Durcissement (SECURITY.md, point 11). nginx démarre en root (écrit sa
+    # configuration depuis le modèle, ouvre le cache) puis ses workers passent
+    # à l'utilisateur nginx : seules les capabilities nécessaires à ce
+    # changement d'utilisateur et aux fichiers du cache sont gardées. Système
+    # de fichiers en lecture seule, sauf la configuration générée, le fichier
+    # PID et /tmp (en mémoire) et le cache (volume).
+    read_only: true
+    tmpfs:
+      - /etc/nginx/conf.d
+      - /run
+      - /tmp
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+volumes:
+  # Cache nginx : survit aux redémarrages. Le vider :
+  # docker compose down && docker volume rm <projet>_nginx_cache
+  nginx_cache:

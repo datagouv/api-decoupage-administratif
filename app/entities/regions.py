@@ -11,20 +11,22 @@ from fastapi import HTTPException, Query
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.nom_search import NOM_SEARCH_CANDIDATE_LIMIT, nom_search_sql_clause
-from app.normalize_string import normalize_string
+from app.input_limits import CODE_MAX_LENGTH, LIST_MAX_VALUES, NOM_MAX_LENGTH
+from app.nom_search import (
+    NOM_SCORE_SQL,
+    nom_search_limit,
+    nom_search_rows,
+    normalize_nom_query,
+)
 from app.sql_json import (
-    EMPTY_FEATURE_COLLECTION,
     GEOMETRY_FIELDS,
-    RANKED_SCORE_SQL,
     enum_value,
     geojson_column_sql,
     json_list_or_features_text,
     json_object_sql,
     keep_known_fields,
-    rank_by_nom,
-    ranked_json_rows,
 )
+from app.sql_params import sql_in
 
 REGION_DEFAULT_PROPERTIES = ("nom", "code_region")
 
@@ -119,6 +121,10 @@ def region_exists(db: Session, code: str) -> bool:
     return row is not None
 
 
+# limit par défaut de la liste des régions sans nom= (avec nom= :
+# NOM_DEFAULT_LIMIT). Le défaut du paramètre est None pour distinguer les deux.
+REGION_LIST_DEFAULT_LIMIT = 100
+
 # Ordre de l'API historique : métropole, puis DROM, puis COM, chacun par code.
 REGION_ZONE_ORDER_SQL = "CASE zone WHEN 'metro' THEN 0 WHEN 'drom' THEN 1 ELSE 2 END"
 
@@ -132,7 +138,7 @@ def list_region_entities(
     fields: Optional[list[str]] = None,
     format: Optional[str] = None,
     geometry: Optional[str] = None,
-    limit: int = 100,
+    limit: Optional[int] = None,
     offset: int = 0,
 ) -> str:
     """
@@ -144,18 +150,18 @@ def list_region_entities(
     geojson_geometry = (
         (enum_value(geometry) or "centre") if enum_value(format) == "geojson" else None
     )
-    nom_query = None
-    if nom is not None:
-        nom_query = normalize_string(nom)
-        if not nom_query:
-            return EMPTY_FEATURE_COLLECTION if geojson_geometry else "[]"
+    # Recherche par nom : 400 sans lettre, limit par défaut NOM_DEFAULT_LIMIT.
+    nom_query = normalize_nom_query(nom)
+    if nom_query is not None:
+        limit = nom_search_limit(limit)
+    elif limit is None:
+        limit = REGION_LIST_DEFAULT_LIMIT
     fields = keep_known_fields(fields, REGION_API_TO_SQL)
 
     params: dict = {}
     where = " WHERE 1=1"
     if zone and all([z.strip() in ("metro", "drom", "com") for z in zone]):
-        zones = [f"'{z.strip()}'" for z in zone]
-        where += f" AND zone IN ({','.join(zones)})"
+        where += sql_in("zone", [z.strip() for z in zone], params, "zone")
     if code is not None:
         where += " AND code_region = :code_region"
         params["code_region"] = code
@@ -179,31 +185,23 @@ def list_region_entities(
         ).fetchall()
         return json_list_or_features_text(rows, geojson)
 
-    where_nom = where + nom_search_sql_clause(params, nom_query)
-    candidates = db.execute(
-        text(
-            f"SELECT code_region, nom_recherche FROM regions{where_nom} "
-            "LIMIT :candidate_limit"
-        ),
-        {**params, "candidate_limit": NOM_SEARCH_CANDIDATE_LIMIT},
-    ).fetchall()
-    ranked = rank_by_nom(
-        ((code, nom_recherche, None, code) for code, nom_recherche in candidates),
-        nom_query,
-        limit=limit,
-        offset=offset,
-    )
-    rows = ranked_json_rows(
+    rows = nom_search_rows(
         db,
-        region_json_select_sql(
+        collection="regions",
+        table="regions",
+        key_column="code_region",
+        where=where,
+        columns=columns,
+        row_json_sql=region_json_select_sql(
             api_fields,
-            score_sql=RANKED_SCORE_SQL,
+            score_sql=NOM_SCORE_SQL,
             geometry=geojson_geometry,
         ),
-        f"SELECT {columns} FROM regions{where}",
-        "code_region",
-        ranked,
-        params,
+        params=params,
+        nom=nom,
+        nom_query=nom_query,
+        limit=limit,
+        offset=offset,
     )
     return json_list_or_features_text(rows, geojson)
 
@@ -251,15 +249,31 @@ class RegionGeometry(str, Enum):
 
 
 REGION_LIST_PARAMS = {
-    "nom": Query(None, description="Recherche par nom (partiel, normalisé)"),
-    "zone": Query(
-        ["metro", "drom"], description="Filtrer par zone e.g metro, drom, com"
+    "nom": Query(
+        None,
+        description=(
+            "Recherche par nom (partiel, normalisé ; nom exact pour 1 ou 2 lettres)"
+        ),
+        max_length=NOM_MAX_LENGTH,
     ),
-    "code": Query(None, description="Recherche par code région"),
+    "zone": Query(
+        ["metro", "drom"],
+        description="Filtrer par zone e.g metro, drom, com",
+        max_length=LIST_MAX_VALUES,
+    ),
+    "code": Query(
+        None, description="Recherche par code région", max_length=CODE_MAX_LENGTH
+    ),
     "fields": Query(
         None,
         description="Liste des champs à inclure, séparés par des virgules",
+        max_length=LIST_MAX_VALUES,
     ),
-    "limit": Query(100, ge=1, le=1000, description="Nombre maximum de résultats"),
+    "limit": Query(
+        None,
+        ge=1,
+        le=1000,
+        description="Nombre maximum de résultats (100 par défaut, 50 avec nom)",
+    ),
     "offset": Query(0, ge=0, description="Offset pour la pagination"),
 }

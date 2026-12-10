@@ -150,7 +150,7 @@ def test_list_json_ignores_geometry(get_json, aom_code, path, geometries):
         "/communes_associees_deleguees?nom=arbignieu",
         "/departements?nom=corse",
         "/regions?nom=corse",
-        "/regions/94/departements?nom=corse",
+        "/departements?nom=corse&codeRegion=94",
         "/groupement_collectivites_territoriales?nom=marseille",
         "/aom?nom=lyon",
     ],
@@ -174,10 +174,10 @@ def test_list_nom_search_geojson(get_json, path):
         "/aom",
     ],
 )
-def test_list_empty_nom_search_geojson(get_json, path):
-    # A name made only of separators matches nothing.
-    body = get_json(f"{path}?nom=%20&format=geojson")
-    assert body == {"type": "FeatureCollection", "features": []}
+def test_list_nom_without_letter_geojson(api_get, path):
+    # A name made only of separators has no letter: 400 (see test_nom_rules.py).
+    response = api_get(f"{path}?nom=%20&format=geojson")
+    assert response.status_code == 400
 
 
 # --- single entities ----------------------------------------------------------------

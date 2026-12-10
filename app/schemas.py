@@ -16,7 +16,7 @@ class CommuneResponseSchema(BaseModel):
         None,
         validation_alias="_score",
         serialization_alias="_score",
-        description="Pertinence de la recherche par nom (0–1 ; 1 = correspondance exacte du nom normalisé)",
+        description="Pertinence de la recherche par nom, calculée comme l'API historique (TF-IDF ; × (1 + population / 100000) avec boost=population)",
     )
     chefLieu: Optional[str] = Field(
         None,
@@ -97,7 +97,7 @@ class CommuneAssocieeDelegueeResponseSchema(BaseModel):
         None,
         validation_alias="_score",
         serialization_alias="_score",
-        description="Pertinence de la recherche par nom (0–1 ; 1 = correspondance exacte du nom normalisé)",
+        description="Pertinence de la recherche par nom, calculée comme l'API historique (TF-IDF ; × (1 + population / 100000) avec boost=population)",
     )
     chefLieu: Optional[str] = Field(
         None,
@@ -147,7 +147,7 @@ class DepartementResponseSchema(BaseModel):
         None,
         validation_alias="_score",
         serialization_alias="_score",
-        description="Pertinence de la recherche par nom (0–1 ; 1 = correspondance exacte)",
+        description="Pertinence de la recherche par nom, calculée comme l'API historique (TF-IDF ; × (1 + population / 100000) avec boost=population)",
     )
     codeChefLieu: Optional[str] = Field(
         None,
@@ -173,7 +173,7 @@ class RegionResponseSchema(BaseModel):
         None,
         validation_alias="_score",
         serialization_alias="_score",
-        description="Pertinence de la recherche par nom (0–1 ; 1 = correspondance exacte)",
+        description="Pertinence de la recherche par nom, calculée comme l'API historique (TF-IDF ; × (1 + population / 100000) avec boost=population)",
     )
     codeChefLieu: Optional[str] = Field(
         None,
@@ -199,7 +199,7 @@ class EpciResponseSchema(BaseModel):
         None,
         validation_alias="_score",
         serialization_alias="_score",
-        description="Pertinence de la recherche par nom (0–1 ; 1 = correspondance exacte)",
+        description="Pertinence de la recherche par nom, calculée comme l'API historique (TF-IDF ; × (1 + population / 100000) avec boost=population)",
     )
     codesDepartements: Optional[List[str]] = Field(
         None,
@@ -280,7 +280,7 @@ class AomResponseSchema(BaseModel):
         None,
         validation_alias="_score",
         serialization_alias="_score",
-        description="Pertinence de la recherche par nom (0–1 ; 1 = correspondance exacte)",
+        description="Pertinence de la recherche par nom, calculée comme l'API historique (TF-IDF ; × (1 + population / 100000) avec boost=population)",
     )
     nbCommunes: Optional[int] = Field(None, description="Nombre de communes membres")
     codesDepartements: Optional[List[str]] = Field(

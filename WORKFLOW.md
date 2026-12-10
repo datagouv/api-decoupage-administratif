@@ -1,29 +1,38 @@
 # 🔄 Workflow — Installation et utilisation
 
-## 📋 Pipeline complet (5 étapes + API)
+## 📋 Pipeline complet (7 scripts + API)
+
+Les scripts sont dans `build_data/` et se lancent **depuis la racine du dépôt** :
+ils lisent et écrivent `data/` et `sources/` relativement au répertoire courant,
+et importent des modules de `app/`.
 
 ```bash
-python3 1_download_decoupage_administratif_data.py   # ① Données administratives
-python3 2_download_geometries_ign.py               # ② Shapefiles IGN
-python3 3_convert_shape_into_geojson.py            # ③ GeoJSON + agrégations
-python3 4_simplify_geojson.py                      # ④ Simplification
-python3 5_load_into_spatialite.py                  # ⑤ Import SQLite
-uvicorn app.main:app --reload                      # ⑥ API
+python3 build_data/1_download_decoupage_administratif_data.py   # ① Données tabulaires (COG, Banatic, La Poste, AOM…)
+python3 build_data/2_download_geometries_ign.py                 # ② ADMIN EXPRESS (IGN) + communes OSM → sources/
+python3 build_data/3_convert_admin_express_into_geojson.py      # ③ GPKG → GeoJSON
+python3 build_data/4_assemble_communes_and_mairies_from_source.py  # ④ Communes complètes, mairies, arrondissements
+python3 build_data/5_simplify_geojson.py                        # ⑤ Simplification 5m / 10m / 100m / 1000m
+python3 build_data/6_assemble_by_admin_units.py                 # ⑥ Départements, régions, intercos, AOM par union
+python3 build_data/7_load_into_spatialite.py                    # ⑦ Chargement dans data/apigeo.db (SpatiaLite)
+uvicorn app.main:app --reload                                   # ⑧ API (développement)
 ```
+
+Ou tout en une fois avec Docker (voir [🐳 Docker](#-docker)).
 
 ---
 
 ### Étape 1 : `1_download_decoupage_administratif_data.py`
 
-Télécharge et prépare toutes les données tabulaires.
+Télécharge et prépare toutes les données tabulaires. Les URL sources sont dans
+`build_data/download_urls.py`.
 
-**Produit notamment :**
-- `data/communes.csv`, `arrondissements.csv`, `communes-associees-ou-deleguees.csv`
-- `data/departements.csv`, `regions.csv`
-- `data/siren_insee_mapping.csv`
-- `data/intercos.csv`, `interco_members.csv`, `interco_enriched.csv`
-- `data/aom.csv`, `aom_commune.csv`, `base-rt-aom.ods`
-- `data/mairies.geojson.gz`
+**Produit dans `data/` :**
+- `communes.csv`, `arrondissements.csv`, `communes-associees-ou-deleguees.csv`
+- `departements.csv`, `regions.csv`
+- `siren_insee_mapping.csv`
+- `intercos.csv`, `interco_members.csv`, `interco_enriched.csv`
+- `aom.csv`, `aom_commune.csv`, `base-rt-aom.ods`
+- `mairies.geojson.gz`
 
 **Enrichissements intégrés :**
 - SIREN communes (Banatic)
@@ -32,64 +41,116 @@ Télécharge et prépare toutes les données tabulaires.
 - Liste et membres des intercommunalités (résolution récursive des communes)
 - AOM : autorités organisatrices de mobilité + composition communale
 
-> **AOM** : l’URL du fichier ODS change chaque année — constante `AOM_SOURCE_URL` en tête du script 1.
+> **AOM** : l’URL du fichier ODS change chaque année — constante
+> `AOM_SOURCE_URL` dans `build_data/download_urls.py`.
 
 ---
 
 ### Étape 2 : `2_download_geometries_ign.py`
 
-- Télécharge ADMIN-EXPRESS-COG (IGN)
-- Extrait les shapefiles dans `sources/`
+Télécharge dans `sources/` (à la racine du dépôt) :
+- ADMIN EXPRESS de l’IGN (GeoPackage WGS84, archive 7z d’environ 600 Mo,
+  décompressée en `sources/admin_express.gpkg`, ~1,1 Go) — constante
+  `ADMIN_EXPRESS_URL` ;
+- les communes de collectivités d’outre-mer absentes d’ADMIN EXPRESS, issues
+  d’OpenStreetMap.
+
+Les fichiers déjà présents ne sont pas retéléchargés.
 
 ---
 
-### Étape 3 : `3_convert_shape_into_geojson.py`
+### Étape 3 : `3_convert_admin_express_into_geojson.py`
 
-- Convertit les shapefiles → GeoJSON (`communes`, `arrondissements`, communes déléguées/associées)
-- **Agrège** les géométries par union des membres :
-  - `departements.geojson` (communes)
-  - `regions.geojson` (départements)
-  - `intercommunalites.geojson` (+ variantes par `nature_juridique`)
-  - `aom.geojson` (communes membres via `aom_commune.csv`)
-
----
-
-### Étape 4 : `4_simplify_geojson.py`
-
-Produit des variantes simplifiées à 5m, 10m, 100m et 1000m :
-
-- `communes_5m.geojson` (utilisé en base pour les communes)
-- `departements_5m.geojson`, `regions_5m.geojson`
-- `intercommunalites_5m.geojson`
-- `aom_5m.geojson`
+Convertit des couches du GeoPackage en GeoJSON compressés dans `data/` :
+- `commune` → `communes-admin-express.geojson.gz`
+- `arrondissement_municipal` → `arrondissements-columns-to-change.geojson.gz`
+- `commune_associee_ou_deleguee` → `communes-deleguees-et-associees.geojson.gz`
+- `collectivite_territoriale` → `collectivite_territoriale.geojson.gz`
 
 ---
 
-### Étape 5 : `5_load_into_spatialite.py`
+### Étape 4 : `4_assemble_communes_and_mairies_from_source.py`
 
-Charge tout dans `data/apigeo.db` (SQLite, **sans SpatiaLite**) :
+- `communes.geojson.gz` : communes ADMIN EXPRESS complétées par les sources OSM
+  (collectivités d’outre-mer, communes « mortes pour la France ») ;
+- mairies : points mairie, dont ceux des communes « mortes pour la France »
+  récupérés par l’API OpenStreetMap (accès réseau nécessaire, mis en cache dans
+  `sources/communes_mortes_*.geojson`) ;
+- `arrondissements.geojson.gz` : arrondissements avec les colonnes harmonisées.
 
-- Métadonnées + géométries communes (table unifiée COM/ARM/COMD/COMA)
+---
+
+### Étape 5 : `5_simplify_geojson.py`
+
+Produit des variantes simplifiées (Douglas-Peucker, Shapely) à 5m, 10m, 100m et
+1000m, par exemple `communes_5m.geojson.gz`, `arrondissements_5m.geojson.gz`,
+`communes-deleguees-et-associees_5m.geojson.gz`.
+
+---
+
+### Étape 6 : `6_assemble_by_admin_units.py`
+
+**Agrège** les géométries des communes simplifiées par union des membres, pour
+chaque niveau de simplification :
+- `departements_<niveau>.geojson.gz`, `regions_<niveau>.geojson.gz`
+- `intercommunalites_<niveau>.geojson.gz`, et par nature juridique
+  (`intercommunalites_ca_…`, `_cc_…`, `_cu_…`, `_ept_…`, `_met69_…`…)
+- `aom_<niveau>.geojson.gz` (communes membres via `aom_commune.csv`)
+
+---
+
+### Étape 7 : `7_load_into_spatialite.py`
+
+Charge tout dans `data/apigeo.db` (chemin modifiable avec `DB_FILE`), une base
+**SpatiaLite** : l’extension `mod_spatialite` est requise (paquet Debian
+`libsqlite3-mod-spatialite`, ou variable `SPATIALITE_EXTENSION`).
+
+- Métadonnées + géométries communes (table unifiée COM/ARM/COMD/COMA), à partir
+  des fichiers `*_5m.geojson.gz`
 - Départements, régions, intercommunalités, **AOM**
 - Associations `commune_interco_associations`, compétences `interco_commune`
 - Points mairie (`communes_mairies`)
-- GeoJSON pré-calculé dans les tables `*_geometries`
+- Géométrie SpatiaLite `communes_geometries.geom` avec index spatial (R*Tree),
+  pour `/communes?lat=&lon=` (ST_Within, KNN2)
+- GeoJSON pré-calculé dans les tables `*_geometries` : contour, bbox, centre,
+  surface. Coordonnées arrondies comme l’API historique : 6 décimales pour
+  contours et bbox (contour via `shapely.set_precision`, géométrie toujours
+  valide), 4 pour centre et mairie. `geom`, le WKT et la surface gardent la
+  précision d’origine.
+- Petites colonnes avant les grandes dans les tables `*_geometries` (voir
+  `GEOMETRY_COLUMNS`) : lire surface/centre/bbox ne parcourt pas le contour
 - Vues : `communes`, `departements`, `regions`, `interco`, `aom`
 - Index (codes, `nom_recherche`, bbox)
+- Tables de la recherche par nom (`nom=`), en SQL après les vues
+  (`build_data/sql/char_fold.sql` puis `build_data/sql/nom_index.sql`) :
+  `char_fold`, `nom_postings`, `nom_idf`, `nom_norm`, un index par liste de
+  l’API (communes, communes associées/déléguées, départements, régions, EPCI,
+  groupements, AOM). Environ 9 Mo. Elles ne lisent que les noms (et la
+  population pour `boost=population`) : `--migrate-nom-index` les reconstruit
+  seules, en quelques secondes. SQLite doit avoir ses fonctions
+  mathématiques (`ln`, `sqrt` : Debian, image de l’API). Voir
+  [SCORING_LEGACY.md](SCORING_LEGACY.md).
 
 ```bash
-# Migration bbox uniquement (sans rechargement complet)
-python3 5_load_into_spatialite.py --migrate-bbox
+# Migrations partielles (sans rechargement complet)
+python3 build_data/7_load_into_spatialite.py --migrate-bbox
+python3 build_data/7_load_into_spatialite.py --migrate-admin-geometries
+python3 build_data/7_load_into_spatialite.py --migrate-nom-index
 ```
+
+> ⚠️ Cette étape demande beaucoup de mémoire : elle a été tuée par manque de
+> mémoire sur une VM de 11 Go.
 
 ---
 
-### Étape 6 : API
+### Étape 8 : API
 
 ```bash
 uvicorn app.main:app --reload
 # http://localhost:8000/docs
 ```
+
+En production : voir [⚙️ Configuration de l’API](#️-configuration-de-lapi).
 
 ---
 
@@ -97,107 +158,307 @@ uvicorn app.main:app --reload
 
 ```bash
 git clone <repo>
-cd apigeo2
+cd api-decoupage-administratif
 python3 -m venv venv
 source venv/bin/activate
-pip install -r requirements.txt -r requirements-api.txt
+pip install --require-hashes -r requirements.txt
+sudo apt install libsqlite3-mod-spatialite   # Debian / Ubuntu
 
-python3 1_download_decoupage_administratif_data.py
-python3 2_download_geometries_ign.py
-python3 3_convert_shape_into_geojson.py
-python3 4_simplify_geojson.py
-python3 5_load_into_spatialite.py
+python3 build_data/1_download_decoupage_administratif_data.py
+python3 build_data/2_download_geometries_ign.py
+python3 build_data/3_convert_admin_express_into_geojson.py
+python3 build_data/4_assemble_communes_and_mairies_from_source.py
+python3 build_data/5_simplify_geojson.py
+python3 build_data/6_assemble_by_admin_units.py
+python3 build_data/7_load_into_spatialite.py
 uvicorn app.main:app --reload
 ```
 
-## 📂 Scripts du dépôt
+- `requirements.txt` : construction de la base (pandas, geopandas, fiona,
+  py7zr, lxml…), l’API et `fastapi-sqlalchemy-monitor` (option de diagnostic
+  `SQLALCHEMY_MONITOR_GLOBAL`).
+- `requirements-api.txt` : l’API seule (image Docker de l’API).
+- `requirements-dev.txt` : tests et outils (pytest, pre-commit…), non verrouillé.
 
-| Script | Rôle |
-|--------|------|
-| `1_download_decoupage_administratif_data.py` | COG, Banatic, La Poste, intercos, AOM, mairies |
-| `2_download_geometries_ign.py` | Shapefiles IGN |
-| `3_convert_shape_into_geojson.py` | Conversion + unions géométriques |
-| `4_simplify_geojson.py` | Simplification multi-précision |
-| `5_load_into_spatialite.py` | Import SQLite + vues |
-| `reset_database.py` | Supprime `apigeo.db` |
+Les deux premiers sont **verrouillés** : chaque paquet, dépendances indirectes
+comprises, à une version exacte avec ses hashes ; pip refuse un paquet absent
+ou modifié (`--require-hashes`). On ne les modifie pas à la main :
 
-### Scripts retirés (fonctionnalités absorbées)
+```bash
+# Ajouter ou changer une dépendance : requirements.in / requirements-api.in, puis
+sh update_requirements.sh             # garde les versions actuelles si possible
+sh update_requirements.sh --upgrade   # passe aux dernières versions permises
+sh security_scan.sh                   # vulnérabilités connues (voir plus bas)
+```
 
-- ~~`1_download_cog_communes.py`~~ / ~~`1_download_aom.py`~~ → `1_download_decoupage_administratif_data.py`
-- ~~`5_download_codes_postaux.py`~~ → script 1
-- ~~`5_download_interco.py`~~ → script 1
-- ~~`6_download_departements.py`~~ → script 1
-- ~~`7_download_regions.py`~~ → script 1
-- ~~`8_optimize_geojson.py`~~ → script 5 (GeoJSON pré-calculé à l’import)
+`update_requirements.sh` utilise [uv](https://docs.astral.sh/uv/).
+
+Les hooks pre-commit font de même automatiquement : si un `.in` ou un `.txt`
+change, `pip-compile` régénère les deux fichiers verrouillés (le commit échoue
+s’ils changent : les ajouter et recommencer), puis `pip-audit` les vérifie.
+
+### 🔐 Vulnérabilités connues
+
+`security_scan.sh` lance **pip-audit** et **osv-scanner** sur les deux fichiers
+verrouillés, puis osv-scanner sur l’image Docker de l’API (paquets Debian et
+Python). Il échoue (code 1) pour toute vulnérabilité d’un paquet Python, et
+pour une vulnérabilité Debian dont le correctif est publié pour trixie : il
+suffit alors de reconstruire l’image (`docker build --pull --no-cache`, ou
+`docker compose build --pull --no-cache api`). Les vulnérabilités Debian sans
+correctif publié sont seulement comptées. Rapports dans `security-reports/`.
+
+```bash
+docker compose build api && sh security_scan.sh
+IMAGE= sh security_scan.sh            # sans l’image
+```
+
+Nécessite uv, Docker et un accès réseau (bases PyPI et OSV.dev).
+
+De nouvelles vulnérabilités sont publiées sans que rien ne change dans le
+dépôt : le workflow GitHub Actions `.github/workflows/security-scan.yml` lance
+`security_scan.sh` chaque lundi, à chaque changement des dépendances, du
+`Dockerfile` ou du script (sur `main` et dans les pull requests), et à la
+demande (onglet Actions). Un échec du workflow planifié est notifié par
+GitHub ; les rapports sont dans l’artefact `security-reports`.
+
+| Vérification | Quand | Ce qu’elle couvre |
+|---|---|---|
+| Hook `pip-compile` | commit qui touche `requirements*` | fichiers verrouillés à jour |
+| Hook `pip-audit` | commit qui touche `requirements*.txt` | paquets Python |
+| `security_scan.sh` | à la main, avant un déploiement | paquets Python (2 outils) et image Docker |
+| Workflow `security-scan` | chaque semaine, changements, à la demande | idem, nouvelles vulnérabilités comprises |
+
+---
+
+## 🐳 Docker
+
+Le `Dockerfile` a quatre étapes :
+
+0. **`sqlite-mmap`** : recompile le paquet Debian `libsqlite3-0` avec
+   `SQLITE_MAX_MMAP_SIZE` à 1 Tio (`build_sqlite_mmap.sh`, ~6 min la première
+   fois, puis en cache). Les étapes suivantes installent ce paquet (bloqué
+   par `apt-mark hold`) avant SpatiaLite ;
+1. **`build-data`** : lance les 7 scripts de `build_data/` dans l’ordre (une
+   couche Docker par script) et produit `data/apigeo.db` ;
+2. **`api`** : l’image de l’API, sans base ;
+3. **image finale** (sans `--target`) : l’étape `api` avec `data/apigeo.db`
+   copiée depuis l’étape 1. Sources et fichiers intermédiaires n’y entrent pas.
+
+```bash
+docker build -t api-decoupage-administratif .
+docker run -p 8000:8000 api-decoupage-administratif
+
+# Nouvelles données : changer DATA_VERSION invalide le cache des
+# téléchargements (ou --no-cache)
+docker build --build-arg DATA_VERSION=2026-12-09 -t api-decoupage-administratif .
+```
+
+**Ressources de la machine qui construit :** beaucoup de mémoire (étape 7),
+environ 25 Go de disque (sources, GeoJSON intermédiaires, base), accès réseau
+(sources de données et API OpenStreetMap).
+
+`.dockerignore` exclut `data/` et `sources/` : la construction les génère
+elle-même.
+
+`docker-compose.yml` lance deux services :
+- **`api`** : l’étape `api` du `Dockerfile` (`target: api`), avec la base
+  `data/apigeo.db` construite en local montée en lecture seule (la construction
+  de la base n’est pas exécutée par `docker compose build`). Plus de port
+  publié sur l’hôte ;
+- **`nginx`** (`nginx:1.30.8-alpine`) sur le port **8000** : cache de toutes
+  les réponses, limites par IP. Configuration dans
+  `nginx/templates/default.conf.template`, détails dans [NGINX.md](NGINX.md).
+
+```bash
+docker compose up -d --build
+DATA_VERSION=2026-12-09 docker compose up -d   # nouvelle base : nouveau cache
+nginx/warm_cache.sh                            # préchauffe les grosses réponses
+```
+
+| Variable (nginx) | Défaut | Rôle |
+|---|---|---|
+| `DATA_VERSION` | `dev` | Préfixe de la clé de cache et ETag des réponses (`W/"<DATA_VERSION>"`, nginx répond 304 à `If-None-Match`) : le changer à chaque nouvelle base, et à chaque version du code qui change des réponses (sinon les anciennes restent servies jusqu’à `NGINX_CACHE_VALID`, et les clients gardent leur copie) |
+| `NGINX_CACHE_MAX_SIZE` | `20g` | Taille maximale du cache (volume `nginx_cache`) |
+| `NGINX_CACHE_VALID` | `30d` | Durée de vie d’une entrée |
+| `NGINX_CLIENT_MAX_AGE` | `3600` | `Cache-Control` envoyé aux clients, en secondes |
+| `NGINX_RATE_LIMIT` / `NGINX_RATE_BURST` | `20r/s` / `100` | Débit par IP des requêtes absentes du cache, puis 429 |
+| `NGINX_CONN_PER_IP` | `20` | Connexions simultanées par IP, puis 429 |
+
+Chaque réponse porte un en-tête `X-Cache-Status` (`HIT`, `MISS`…).
+
+Sécurité des conteneurs (voir `SECURITY.md`, point 11) : l’API tourne avec un
+utilisateur sans privilèges (UID 10001) ; dans compose, les deux conteneurs
+ont un système de fichiers en lecture seule, `no-new-privileges` et aucune
+capability Linux (nginx garde `CHOWN`, `SETGID`, `SETUID` pour lancer ses
+workers). Les images de base sont épinglées par digest : pour en changer,
+`docker buildx imagetools inspect <image>` donne le nouveau digest.
+
+---
 
 ## 🔄 Mise à jour des données
 
 ```bash
-python3 reset_database.py
-python3 1_download_decoupage_administratif_data.py
-python3 2_download_geometries_ign.py
-python3 3_convert_shape_into_geojson.py
-python3 4_simplify_geojson.py
-python3 5_load_into_spatialite.py
+python3 build_data/reset_database.py   # supprime data/apigeo.db
+python3 build_data/1_download_decoupage_administratif_data.py
+python3 build_data/2_download_geometries_ign.py
+python3 build_data/3_convert_admin_express_into_geojson.py
+python3 build_data/4_assemble_communes_and_mairies_from_source.py
+python3 build_data/5_simplify_geojson.py
+python3 build_data/6_assemble_by_admin_units.py
+python3 build_data/7_load_into_spatialite.py
 ```
 
-Pour l’AOM seulement (nouveau millésime RT) : mettre à jour `AOM_SOURCE_URL` puis relancer le script 1 et les étapes 3→5.
+Ou une nouvelle image Docker avec un nouveau `DATA_VERSION`.
 
-## 📊 Temps d'exécution estimés
+Pour l’AOM seulement (nouveau millésime RT) : mettre à jour `AOM_SOURCE_URL`
+puis relancer le script 1 et les étapes 6 → 7.
 
-| Étape | Temps | Description |
-|-------|-------|-------------|
-| 1 | 3–10 min | COG + Banatic + intercos + AOM |
-| 2 | 5–10 min | Archive IGN (~700 Mo) |
-| 3 | 2–5 min | Conversion + unions (intercos, AOM…) |
-| 4 | 5–15 min | Simplification de tous les GeoJSON |
-| 5 | 5–20 min | Import SQLite |
-| **Total** | **~20–60 min** | Selon machine et cache |
+Après chaque reconstruction, les premières requêtes sont lentes (cache disque
+froid) : avec docker compose, changer `DATA_VERSION` puis lancer
+`nginx/warm_cache.sh` (voir `NGINX.md`).
+
+---
+
+## ⚙️ Configuration de l’API
+
+Variables d’environnement :
+
+| Variable | Défaut | Rôle |
+|---|---|---|
+| `DB_FILE` | `data/apigeo.db` | Base SQLite / SpatiaLite |
+| `SPATIALITE_EXTENSION` | `mod_spatialite` | Extension chargée à chaque connexion |
+| `WEB_CONCURRENCY` | 1 (4 dans le `Dockerfile`) | Nombre de processus uvicorn |
+| `UVICORN_LIMIT_CONCURRENCY` | aucune (100 dans le `Dockerfile`) | Par processus : au-delà, 503 immédiat |
+| `SQLITE_QUERY_TIMEOUT` | 60 | Durée maximale d’une requête SQL en secondes (0 : sans limite) ; au-delà, 503 |
+| `PROFILING` | false | Profilage cProfile, écrit à l’arrêt dans `PROFILING_FILE` |
+| `PROFILING_FILE` | `/tmp/output.pstats` | Fichier du profil (`PROFILING`) |
+| `SQLALCHEMY_MONITOR_GLOBAL` | false | Statistiques SQL par requête (nécessite `requirements.txt`) |
+| `SQLALCHEMY_MONITOR_EACH` | false | Journalise chaque requête SQL |
+
+Les trois options de diagnostic (`PROFILING`, `SQLALCHEMY_MONITOR_*`) ne sont pas faites pour la production :
+chacune activée est signalée par un avertissement au démarrage (voir `SECURITY.md`, point 5).
+
+Fonctionnement :
+- Les endpoints sont synchrones (`def`) : FastAPI les exécute dans son pool de
+  40 threads, et les requêtes SQLite tournent en parallèle. Le pool SQLAlchemy
+  a 40 connexions (`DB_POOL_SIZE`), une par thread.
+- `PRAGMA mmap_size` vaut la taille de la base : elle est lue directement dans
+  le cache du système, partagé par toutes les connexions. La libsqlite3 de
+  Debian plafonne cette valeur à 2 Go (un avertissement est journalisé) ; les
+  images Docker utilisent une libsqlite3 recompilée sans ce plafond
+  (`build_sqlite_mmap.sh`, à relancer aussi pour une installation hors Docker).
+  Après une mise à jour de sécurité de sqlite3 dans Debian, reconstruire
+  l’image (`docker build --pull --no-cache`).
+- Les réponses JSON sont construites par SQLite (`json_object`) et renvoyées
+  telles quelles, compressées en gzip (niveau 1) si le client l’accepte.
+- `HEAD` est accepté partout (traité comme `GET`, sans corps) ; CORS ouvert à
+  toute origine (`*`), préflight compris (voir [HEAD-PREFLY.md](HEAD-PREFLY.md)).
+
+---
 
 ## 🎯 Endpoints API
 
 ### Communes
 - `GET /communes`, `GET /communes/{code}`
 - `GET /communes_associees_deleguees`, `GET /communes_associees_deleguees/{code}`
+- `?lat=&lon=` : commune au point (recherche spatiale SpatiaLite)
 
 ### Départements / Régions
 - `GET /departements`, `GET /departements/{code}`, `GET /departements/{code}/communes`
 - `GET /regions`, `GET /regions/{code}`, `GET /regions/{code}/departements`, `GET /regions/{code}/communes`
 
 ### EPCI (`/epcis`)
-- Filtre nature : CA, CU, CC, MET69, METRO
+- `GET /epcis`, `GET /epcis/{code}`
+- Filtre `type` : CA, CU, CC, MET69, METRO
 - `GET /epcis/{code}/communes` — `?fields=competences` (table `interco_commune`)
 
 ### Groupements (`/groupement_collectivites_territoriales`)
+- `GET /groupement_collectivites_territoriales`, `GET /groupement_collectivites_territoriales/{code}`
 - Tous types d’intercommunalités (CC, SIVOM, etc.) — `?type=`
 - `GET /groupement_collectivites_territoriales/{code}/communes` — `?fields=competences`
+
+### AOM (`/aom`)
+- `GET /aom`, `GET /aom/{code}`, `GET /aom/{code}/communes`
 
 ### Divers
 - `GET /stats`, `GET /health`
 
-Paramètre `fields` courant : `centre`, `contour`, `bbox`, `surface`, `population`, `membres_siren`, etc.
+### Paramètres communs
+- `fields` : `centre`, `contour`, `bbox`, `mairie`, `surface`, `population`,
+  `membres_siren`, etc. Valeurs séparées par des virgules ou répétées
+  (`fields=a,b` ou `fields=a&fields=b`, de même pour `type` et `zone`).
+- `format=geojson` et `geometry=` (`centre`, `contour`, `bbox`, `mairie`) sur
+  tous les endpoints de liste.
+- `limit` (1–1000) et `offset`. Sans `limit`, les listes sont complètes.
+- **Recherche par nom (`nom=`)**, sur tous les endpoints qui l’acceptent :
+  - au plus **50** résultats sans `limit` ;
+  - requête sans lettre une fois normalisée (`nom=123`, `nom=--`) : **400** ;
+  - 1 ou 2 lettres : **nom exact** seulement (Y, Eu, Oz…) ;
+  - 3 lettres ou plus : noms dont un mot commence par chaque mot de la
+    requête, classés comme l’API historique (TF-IDF de lunr, `_score`
+    identique), nom exact en tête quelle que soit la casse ;
+  - `boost=population` (communes, EPCI) : score × (1 + population / 100000) ;
+  - avec `lat` et `lon` : `nom` est ignoré (la commune au point) ;
+  - listes imbriquées (`/departements/{code}/communes`,
+    `/regions/{code}/departements`, `/epcis/{code}/communes`…) : pas de
+    recherche par nom, `nom` et `boost` sont ignorés, comme l’API historique.
+
+---
 
 ## 📈 Performance API
 
-- GeoJSON pré-calculé à l’import (pas de conversion WKT à la volée)
-- Géométries simplifiées (5m communes, 5m/10m agrégats)
-- Index SQL sur les clés de filtrage
+- GeoJSON pré-calculé à l’import et JSON construit par SQLite
+- Géométries simplifiées (5m) et coordonnées arrondies (6 / 4 décimales)
+- Petites colonnes avant les grandes dans les tables de géométries
+- Index SQL sur les clés de filtrage, index spatial pour `lat`/`lon`
 
-Temps de réponse typiques : 10–200 ms selon l’entité et les champs demandés.
+Mesures et comparaison avec l’API historique : [BENCHMARK.md](BENCHMARK.md).
+Les réponses les plus lourdes sont les listes complètes avec
+`format=geojson&geometry=contour` (jusqu’à 727 Mo pour
+`/groupement_collectivites_territoriales`) : servies par le cache nginx en
+quelques secondes au lieu de 20 à 40 s ([NGINX.md](NGINX.md)). L’API compresse
+ses réponses en gzip (niveau 1, environ 2,5 fois plus petites).
+
+---
 
 ## 📚 Documentation
 
 - [README.md](README.md)
 - [PERFORMANCE.md](PERFORMANCE.md)
+- [BENCHMARK.md](BENCHMARK.md) — performances comparées à l’API historique
+- [SECURITY.md](SECURITY.md) — revue de sécurité et suivi des corrections
+- [NGINX.md](NGINX.md) — reverse proxy nginx et son cache
+- [HEAD-PREFLY.md](HEAD-PREFLY.md) — requêtes HEAD, préflight CORS et cache
 - [ENRICHISSEMENT_SIREN.md](ENRICHISSEMENT_SIREN.md)
 - [ENRICHISSEMENT_EPCI.md](ENRICHISSEMENT_EPCI.md)
 - [DEPARTEMENTS.md](DEPARTEMENTS.md)
 - [REGIONS.md](REGIONS.md)
 - `competences_mapping.json` — libellés des compétences interco
 
+---
+
 ## 🆘 Dépannage
 
-1. **Base corrompue** : `python3 reset_database.py` puis pipeline complet
-2. **Géométries manquantes** : vérifier scripts 2–4 et présence des `*_5m.geojson`
-3. **AOM vide** : vérifier `data/aom.csv` et `AOM_SOURCE_URL` (millésime annuel)
-4. **Import errors** : `pip install -r requirements.txt` (inclut `odfpy` pour l’AOM)
+1. **Base corrompue** : `python3 build_data/reset_database.py` puis pipeline
+   complet.
+2. **Géométries manquantes** : vérifier les scripts 2 à 6, la présence de
+   `sources/admin_express.gpkg` et des `data/*_5m.geojson.gz`. Les scripts se
+   lancent depuis la racine du dépôt (`sources/` et `data/` y sont attendus).
+3. **AOM vide** : vérifier `data/aom.csv` et `AOM_SOURCE_URL` (millésime annuel).
+4. **Import errors** : `pip install -r requirements.txt` (inclut `odfpy` pour
+   l’AOM).
+5. **`SpatiaLite introuvable`** : installer `libsqlite3-mod-spatialite` ou
+   définir `SPATIALITE_EXTENSION`.
+6. **Étape 7 tuée (OOM)** : la construction demande beaucoup de mémoire ; la
+   lancer sur une machine plus grosse, ou via Docker sur une machine dédiée.
+7. **503 « La requête a dépassé le temps maximal autorisé »** : une requête SQL
+   a dépassé `SQLITE_QUERY_TIMEOUT`. Sur un montage réseau (sshfs), le cache
+   disque est vidé à chaque ouverture du fichier et les premières requêtes sont
+   très lentes : y utiliser `SQLITE_QUERY_TIMEOUT=0`, ou placer la base sur un
+   disque local.
+8. **503 « Exceeded concurrency limit »** : plus de connexions ouvertes que
+   `UVICORN_LIMIT_CONCURRENCY` sur un processus ; augmenter la valeur ou
+   `WEB_CONCURRENCY`.
+9. **429 via nginx** : limite par IP atteinte (débit des requêtes absentes du
+   cache ou connexions simultanées). Pour lancer les tests à travers nginx :
+   `NGINX_RATE_LIMIT=1000r/s NGINX_RATE_BURST=1000 docker compose up -d`.

@@ -1,5 +1,9 @@
 """Tests for GET /communes (list and search of communes)."""
 
+import re
+import unicodedata
+from urllib.parse import unquote
+
 import pytest
 from helpers import (
     MAX_COMMUNES,
@@ -7,6 +11,15 @@ from helpers import (
     assert_feature_collection,
     codes,
 )
+
+
+def letters(nom: str) -> str:
+    """Lettres a-z du nom, sans accents (comme nom_recherche)."""
+    nfd = unicodedata.normalize("NFD", nom.lower())
+    return re.sub(
+        r"[^a-z]", "", "".join(c for c in nfd if not unicodedata.combining(c))
+    )
+
 
 DEFAULT_FIELDS = {
     "nom",
@@ -311,7 +324,10 @@ def test_by_code_epci(get_json):
         ("/communes?nom=ricamarie", "La Ricamarie"),
         ("/communes?nom=Lifou", "Lifou"),
         ("/communes?nom=grand", "Grand"),
-        ("/communes?nom=gran", "Grand"),
+        # Score de l'API historique : les noms courts commençant par « gran »
+        # passent devant Grand (pas de nom exact en tête : gran ≠ grand).
+        ("/communes?nom=gran", "Granès"),
+        ("/communes?nom=HIERE%20SUR%20AMBY", "Hières-sur-Amby"),
         ("/communes?nom=offendorf", "Offendorf"),
         ("/communes?nom=Machecoul-Saint-M%C3%AAme", "Machecoul-Saint-Même"),
         ("/communes?nom=SAINT-VINCENT-SUR-JARD", "Saint-Vincent-sur-Jard"),
@@ -326,7 +342,11 @@ def test_search_by_nom(get_json, url, expected_first):
     assert body[0]["nom"] == expected_first
     scores = [c["_score"] for c in body]
     assert all(0 <= s <= 1 for s in scores)
-    assert scores == sorted(scores, reverse=True)
+    # Nom exact en tête (Grand pour « grand », score 0,14), puis score
+    # décroissant, comme l'API historique.
+    query = letters(unquote(url.split("nom=")[1]))
+    rest = [c["_score"] for c in body if letters(c["nom"]) != query]
+    assert rest == sorted(rest, reverse=True)
 
 
 def test_search_by_nom_partial(get_json):
@@ -342,17 +362,32 @@ def test_search_by_nom_with_spaces_and_article(get_json):
     assert any(nom.startswith("La Ville-aux-Bois") for nom in noms)
 
 
-@pytest.mark.parametrize(
-    "url",
-    [
-        "/communes?nom=saint",
-        "/communes?nom=saints",
-    ],
-)
+@pytest.mark.parametrize("url", ["/communes?nom=saint"])
 def test_search_by_nom_many_results(get_json, url):
+    # Sans limit, une recherche par nom renvoie au plus 50 résultats.
     body = get_json(url)
-    assert len(body) >= 100
-    assert all(c["nom"].lower().startswith("saint") for c in body[:20])
+    assert len(body) == 50
+    assert len(get_json(f"{url}&limit=200")) >= 100
+    # Mots commençant par « saint » (Saintes, Fraisnes-en-Saintois...).
+    assert all(
+        any(word.startswith("saint") for word in c["nom"].lower().split("-"))
+        or " saint" in c["nom"].lower()
+        for c in body
+    )
+
+
+def test_search_by_nom_whole_words(get_json):
+    """Comme l'API historique : les mots du nom commencent par la requête
+    (« saints » ne trouve plus Saint-Sauveur, qui contient « saints »)."""
+    body = get_json("/communes?nom=saints&fields=nom")
+    assert [c["nom"] for c in body] == [
+        "Les Trois-Saints",
+        "La Chapelle-aux-Saints",
+        "Saints-en-Puisaye",
+        "Saints-Geosmes",
+        "Beautheil-Saints",
+        "Longpré-les-Corps-Saints",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -361,7 +396,6 @@ def test_search_by_nom_many_results(get_json, url):
         "/communes?nom=communes?nom=Sainte-Anastasie",
         "/communes?nom=communes?nom=nantes",
         "/communes?nom=Sinate-marie-du-mont",
-        "/communes?nom=HIERE%20SUR%20AMBY",
         "/communes?nom=offendorf.fr",
         "/communes?nom=Futuna",
     ],
@@ -373,7 +407,7 @@ def test_search_by_nom_no_result(get_json, url):
 def test_search_by_nom_and_departement(get_json):
     body = get_json("/communes?nom=gran&codeDepartement=88")
     assert body
-    assert body[0]["code"] == "88212"
+    assert codes(body)[:2] == ["88215", "88212"]  # Grandrupt, Grand
     assert {c["codeDepartement"] for c in body} == {"88"}
 
 

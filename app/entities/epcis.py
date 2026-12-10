@@ -22,6 +22,8 @@ from app.entities.intercommunalites import (
 from app.entities.intercommunalites import (
     interco_exists as _interco_exists,
 )
+from app.input_limits import CODE_MAX_LENGTH, LIST_MAX_VALUES
+from app.nom_search import parse_boost
 
 
 class EpciNature(str, Enum):
@@ -72,6 +74,7 @@ def list_epci_entities(
     geometry: Optional[str] = None,
     limit: Optional[int] = None,
     offset: int = 0,
+    boost: Optional[str] = None,
 ) -> str:
     # natures : sous-ensemble de EPCI_NATURES (validé par EpciNature) ;
     # sans filtre, toutes les natures d'EPCI.
@@ -89,6 +92,8 @@ def list_epci_entities(
         offset=offset,
         default_properties=EPCI_DEFAULT_PROPERTIES,
         legacy_order=True,
+        nom_collection="epcis",
+        boost_population=parse_boost(boost),
     )
 
 
@@ -120,10 +125,16 @@ EPCI_LIST_PARAMS = {
             "Filtrer par nature juridique, une ou plusieurs valeurs séparées "
             f"par des virgules ({', '.join(EPCI_NATURES)})"
         ),
+        max_length=LIST_MAX_VALUES,
     ),
     "fields": INTERCOMMUNALITE_LIST_PARAMS["fields"],
     "codeDepartement": INTERCOMMUNALITE_LIST_PARAMS["codeDepartement"],
     "codeRegion": INTERCOMMUNALITE_LIST_PARAMS["codeRegion"],
+    "boost": Query(
+        None,
+        description="Avec nom : boost=population pour favoriser les EPCI les plus peuplés (api-geo)",
+        max_length=CODE_MAX_LENGTH,
+    ),
     "limit": INTERCOMMUNALITE_LIST_PARAMS["limit"],
     "offset": INTERCOMMUNALITE_LIST_PARAMS["offset"],
 }

@@ -11,20 +11,22 @@ from fastapi import HTTPException, Query
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.nom_search import NOM_SEARCH_CANDIDATE_LIMIT, nom_search_sql_clause
-from app.normalize_string import normalize_string
+from app.input_limits import CODE_MAX_LENGTH, LIST_MAX_VALUES, NOM_MAX_LENGTH
+from app.nom_search import (
+    NOM_SCORE_SQL,
+    nom_search_limit,
+    nom_search_rows,
+    normalize_nom_query,
+)
 from app.sql_json import (
-    EMPTY_FEATURE_COLLECTION,
     GEOMETRY_FIELDS,
-    RANKED_SCORE_SQL,
     enum_value,
     geojson_column_sql,
     json_list_or_features_text,
     json_object_sql,
     keep_known_fields,
-    rank_by_nom,
-    ranked_json_rows,
 )
+from app.sql_params import sql_in
 
 DEPARTEMENT_DEFAULT_PROPERTIES = ("nom", "code_departement", "code_region")
 
@@ -146,18 +148,16 @@ def list_departement_entities(
     geojson_geometry = (
         (enum_value(geometry) or "centre") if enum_value(format) == "geojson" else None
     )
-    nom_query = None
-    if nom is not None:
-        nom_query = normalize_string(nom)
-        if not nom_query:
-            return EMPTY_FEATURE_COLLECTION if geojson_geometry else "[]"
+    # Recherche par nom : 400 sans lettre, limit par défaut NOM_DEFAULT_LIMIT.
+    nom_query = normalize_nom_query(nom)
+    if nom_query is not None:
+        limit = nom_search_limit(limit)
     fields = keep_known_fields(fields, DEPARTEMENT_API_TO_SQL)
 
     params: dict = {}
     where = " WHERE 1=1"
     if zone and all([z.strip() in ("metro", "drom", "com") for z in zone]):
-        zones = [f"'{z.strip()}'" for z in zone]
-        where += f" AND zone IN ({','.join(zones)})"
+        where += sql_in("zone", [z.strip() for z in zone], params, "zone")
     if region:
         where += " AND code_region = :region"
         params["region"] = region
@@ -186,31 +186,23 @@ def list_departement_entities(
         ).fetchall()
         return json_list_or_features_text(rows, geojson)
 
-    where_nom = where + nom_search_sql_clause(params, nom_query)
-    candidates = db.execute(
-        text(
-            "SELECT code_departement, nom_recherche FROM departements"
-            f"{where_nom} LIMIT :candidate_limit"
-        ),
-        {**params, "candidate_limit": NOM_SEARCH_CANDIDATE_LIMIT},
-    ).fetchall()
-    ranked = rank_by_nom(
-        ((code, nom_recherche, None, code) for code, nom_recherche in candidates),
-        nom_query,
-        limit=limit,
-        offset=offset,
-    )
-    rows = ranked_json_rows(
+    rows = nom_search_rows(
         db,
-        departement_json_select_sql(
+        collection="departements",
+        table="departements",
+        key_column="code_departement",
+        where=where,
+        columns=columns,
+        row_json_sql=departement_json_select_sql(
             api_fields,
-            score_sql=RANKED_SCORE_SQL,
+            score_sql=NOM_SCORE_SQL,
             geometry=geojson_geometry,
         ),
-        f"SELECT {columns} FROM departements{where}",
-        "code_departement",
-        ranked,
-        params,
+        params=params,
+        nom=nom,
+        nom_query=nom_query,
+        limit=limit,
+        offset=offset,
     )
     return json_list_or_features_text(rows, geojson)
 
@@ -258,21 +250,34 @@ class DepartementGeometry(str, Enum):
 
 
 DEPARTEMENT_LIST_PARAMS = {
-    "nom": Query(None, description="Recherche par nom (partiel, normalisé)"),
-    "zone": Query(
-        ["metro", "drom"], description="Filtrage par zone (metro, drom, com)"
+    "nom": Query(
+        None,
+        description=(
+            "Recherche par nom (partiel, normalisé ; nom exact pour 1 ou 2 lettres)"
+        ),
+        max_length=NOM_MAX_LENGTH,
     ),
-    "code": Query(None, description="Recherche par code département"),
-    "codeRegion": Query(None, description="Filtrer par code région"),
+    "zone": Query(
+        ["metro", "drom"],
+        description="Filtrage par zone (metro, drom, com)",
+        max_length=LIST_MAX_VALUES,
+    ),
+    "code": Query(
+        None, description="Recherche par code département", max_length=CODE_MAX_LENGTH
+    ),
+    "codeRegion": Query(
+        None, description="Filtrer par code région", max_length=CODE_MAX_LENGTH
+    ),
     "fields": Query(
         None,
         description="Liste des champs à inclure, séparés par des virgules",
+        max_length=LIST_MAX_VALUES,
     ),
     "limit": Query(
         None,
         ge=1,
         le=1000,
-        description="Nombre maximum de résultats (optionnel)",
+        description="Nombre maximum de résultats (sans limite par défaut, 50 avec nom)",
     ),
     "offset": Query(0, ge=0, description="Offset pour la pagination"),
 }

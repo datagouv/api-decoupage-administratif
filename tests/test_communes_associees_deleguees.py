@@ -28,9 +28,9 @@ def test_list_by_departement_without_any(get_json):
 
 
 def test_search_by_nom(get_json):
-    body = get_json("/communes_associees_deleguees?nom=Maisnil")
+    body = get_json("/communes_associees_deleguees?nom=Mesnil")
     assert body
-    assert "maisnil" in body[0]["nom"].lower()
+    assert "mesnil" in body[0]["nom"].lower()
     assert "_score" in body[0]
 
 
