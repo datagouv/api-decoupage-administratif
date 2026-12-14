@@ -14,6 +14,7 @@ env
 # data/apigeo.db par un volume.
 data/
 sources/
+raw/
 
 # Fichiers locaux sans rapport avec l'image
 OUT_DIR/

@@ -4,8 +4,9 @@
 #    par la libsqlite3 de Debian) ; voir build_sqlite_mmap.sh. Installé dans
 #    les étapes build-data et api, sans les outils de compilation.
 # 1. build-data : construit data/apigeo.db en lançant dans l'ordre les scripts
-#    de build_data/ (téléchargements COG, Banatic, La Poste, IGN, OSM... puis
-#    conversion, simplification et chargement SpatiaLite).
+#    de build_data/ (téléchargement dans raw/ des sources COG, Banatic,
+#    La Poste, IGN, OSM... puis conversion, simplification et chargement
+#    SpatiaLite, sans accès réseau).
 # 2. api : l'image de l'API, sans base. docker-compose.yml la construit seule
 #    (target: api) et monte une base data/apigeo.db construite en local :
 #    l'étape 1 n'est alors pas exécutée.
@@ -16,7 +17,8 @@
 # Ressources de la machine qui construit : l'étape 1 demande beaucoup de
 # mémoire (7_load_into_spatialite.py a été tué par manque de mémoire sur une
 # VM de 11 Go) et d'espace disque (~25 Go : sources, GeoJSON intermédiaires,
-# base). Elle a besoin d'accès réseau (téléchargements, API OpenStreetMap).
+# base). Elle a besoin d'accès réseau pour 0_download_raw.py (sources,
+# API OpenStreetMap) ; les scripts suivants lisent raw/ (BUILD_OFFLINE=1).
 #
 # Les téléchargements sont dans le cache de couches de Docker : pour
 # reconstruire la base avec des données à jour, changer DATA_VERSION
@@ -83,10 +85,14 @@ COPY build_data ./build_data
 
 # Invalide le cache des étapes suivantes (nouveaux téléchargements).
 ARG DATA_VERSION=unset
-RUN echo "DATA_VERSION=${DATA_VERSION}" && mkdir -p data sources
+RUN echo "DATA_VERSION=${DATA_VERSION}" && mkdir -p data sources raw
 
 # Une couche par script : si un script échoue, les précédents restent en cache
-# et la reconstruction repart de celui-là.
+# et la reconstruction repart de celui-là. Seul 0_download_raw.py accède au
+# réseau : les scripts suivants lisent raw/, et s'arrêtent s'il y manque un
+# fichier au lieu de le télécharger.
+RUN python build_data/0_download_raw.py
+ENV BUILD_OFFLINE=1
 RUN python build_data/1_download_decoupage_administratif_data.py
 RUN python build_data/2_download_geometries_ign.py
 RUN python build_data/3_convert_admin_express_into_geojson.py

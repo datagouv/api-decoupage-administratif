@@ -1,12 +1,13 @@
 # 🔄 Workflow — Installation et utilisation
 
-## 📋 Pipeline complet (7 scripts + API)
+## 📋 Pipeline complet (8 scripts + API)
 
 Les scripts sont dans `build_data/` et se lancent **depuis la racine du dépôt** :
-ils lisent et écrivent `data/` et `sources/` relativement au répertoire courant,
-et importent des modules de `app/`.
+ils lisent et écrivent `raw/`, `data/` et `sources/` relativement au répertoire
+courant, et importent des modules de `app/`.
 
 ```bash
+python3 build_data/0_download_raw.py                            # ⓪ Fichiers originaux des sources → raw/ (seul accès réseau)
 python3 build_data/1_download_decoupage_administratif_data.py   # ① Données tabulaires (COG, Banatic, La Poste, AOM…)
 python3 build_data/2_download_geometries_ign.py                 # ② ADMIN EXPRESS (IGN) + communes OSM → sources/
 python3 build_data/3_convert_admin_express_into_geojson.py      # ③ GPKG → GeoJSON
@@ -21,18 +22,57 @@ Ou tout en une fois avec Docker (voir [🐳 Docker](#-docker)).
 
 ---
 
+### Étape 0 : `0_download_raw.py` (fichiers originaux dans `raw/`)
+
+Télécharge dans `raw/` le fichier original de chaque source, tel que publié :
+COG (communes, mouvements, départements, régions), Banatic (SIREN, périmètres
+des EPCI, groupements, membres), La Poste, AOM, ADMIN EXPRESS, communes OSM des
+COM et nœuds OpenStreetMap des communes « mortes pour la France ». Les URL et
+les noms des fichiers sont dans `build_data/download_urls.py` (`SOURCES`).
+
+Les étapes 1 à 7 ne lisent les sources que dans `raw/`
+(`build_data/raw_sources.py`). Avec un `raw/` complet, le build se refait sans
+réseau, même si une source a changé ou n’est plus en ligne : **archiver `raw/`
+avec la base qu’il a produite** permet de la reconstruire plus tard.
+
+- `raw/manifest.json` : URL, date de téléchargement, taille et sha256 de chaque
+  fichier (la version de chaque source utilisée par le build) ;
+- un fichier déjà présent n’est pas retéléchargé ; `--refresh` retélécharge
+  toutes les sources, `--refresh aom cog_communes` celles nommées, et le
+  script indique celles qui ont changé ; `--list` montre l’état de `raw/` ;
+- `RAW_DIR` change le dossier (`raw/` par défaut) ;
+- sans `BUILD_OFFLINE`, une étape qui ne trouve pas un fichier dans `raw/` le
+  télécharge ; avec `BUILD_OFFLINE=1`, elle s’arrête en donnant le fichier et
+  son URL (c’est le cas dans le Dockerfile).
+
+Restaurer un `raw/` archivé puis reconstruire sans réseau :
+
+```bash
+tar -xf raw-2026-12-14.tar           # ou RAW_DIR=/chemin/vers/raw
+BUILD_OFFLINE=1 python3 build_data/1_download_decoupage_administratif_data.py
+# … puis les étapes 2 à 7 avec BUILD_OFFLINE=1
+```
+
+> Les versions précédentes gardaient certains originaux ailleurs
+> (`sources/ADMIN-EXPRESS_*.7z`, `sources/osm-communes-com-without-admin-express.zip`,
+> `data/base-rt-aom.ods`, `data/intercos_membres.xlsx`). Quand l’un d’eux est
+> encore là, le script affiche la commande `mv` pour le placer dans `raw/` au
+> lieu de le retélécharger.
+
+---
+
 ### Étape 1 : `1_download_decoupage_administratif_data.py`
 
-Télécharge et prépare toutes les données tabulaires. Les URL sources sont dans
-`build_data/download_urls.py`.
+Prépare toutes les données tabulaires à partir des fichiers originaux de
+`raw/` (étape 0). Les fichiers produits sont toujours recalculés depuis
+`raw/` : aucun fichier de `data/` ne sert de cache.
 
 **Produit dans `data/` :**
 - `communes.csv`, `arrondissements.csv`, `communes-associees-ou-deleguees.csv`
 - `departements.csv`, `regions.csv`
 - `siren_insee_mapping.csv`
 - `intercos.csv`, `interco_members.csv`, `interco_enriched.csv`
-- `aom.csv`, `aom_commune.csv`, `base-rt-aom.ods`
-- `mairies.geojson.gz`
+- `aom.csv`, `aom_commune.csv`
 
 **Enrichissements intégrés :**
 - SIREN communes (Banatic)
@@ -41,21 +81,25 @@ Télécharge et prépare toutes les données tabulaires. Les URL sources sont da
 - Liste et membres des intercommunalités (résolution récursive des communes)
 - AOM : autorités organisatrices de mobilité + composition communale
 
-> **AOM** : l’URL du fichier ODS change chaque année — constante
-> `AOM_SOURCE_URL` dans `build_data/download_urls.py`.
+> **AOM** : chaque millésime (au 1/1) est une nouvelle ressource du jeu de
+> données sur data.gouv.fr — constante `AOM_SOURCE_URL` dans
+> `build_data/download_urls.py`, à changer chaque année. C’est le lien par
+> identifiant de la ressource (`/api/1/datasets/r/<id>`) : il suit les
+> nouvelles versions du même millésime (v2…), que
+> `0_download_raw.py --refresh aom` récupère.
 
 ---
 
 ### Étape 2 : `2_download_geometries_ign.py`
 
-Télécharge dans `sources/` (à la racine du dépôt) :
+Extrait dans `sources/` (à la racine du dépôt) les archives de `raw/` :
 - ADMIN EXPRESS de l’IGN (GeoPackage WGS84, archive 7z d’environ 600 Mo,
   décompressée en `sources/admin_express.gpkg`, ~1,1 Go) — constante
   `ADMIN_EXPRESS_URL` ;
 - les communes de collectivités d’outre-mer absentes d’ADMIN EXPRESS, issues
   d’OpenStreetMap.
 
-Les fichiers déjà présents ne sont pas retéléchargés.
+Les fichiers déjà extraits ne sont pas extraits de nouveau.
 
 ---
 
@@ -74,8 +118,8 @@ Convertit des couches du GeoPackage en GeoJSON compressés dans `data/` :
 - `communes.geojson.gz` : communes ADMIN EXPRESS complétées par les sources OSM
   (collectivités d’outre-mer, communes « mortes pour la France ») ;
 - mairies : points mairie, dont ceux des communes « mortes pour la France »
-  récupérés par l’API OpenStreetMap (accès réseau nécessaire, mis en cache dans
-  `sources/communes_mortes_*.geojson`) ;
+  lus dans les réponses de l’API OpenStreetMap gardées dans
+  `raw/osm_node_<id>.xml` (étape 0) ;
 - `arrondissements.geojson.gz` : arrondissements avec les colonnes harmonisées.
 
 ---
@@ -164,6 +208,7 @@ source venv/bin/activate
 pip install --require-hashes -r requirements.txt
 sudo apt install libsqlite3-mod-spatialite   # Debian / Ubuntu
 
+python3 build_data/0_download_raw.py
 python3 build_data/1_download_decoupage_administratif_data.py
 python3 build_data/2_download_geometries_ign.py
 python3 build_data/3_convert_admin_express_into_geojson.py
@@ -255,10 +300,11 @@ docker build --build-arg DATA_VERSION=2026-12-09 -t api-decoupage-administratif 
 
 **Ressources de la machine qui construit :** beaucoup de mémoire (étape 7),
 environ 25 Go de disque (sources, GeoJSON intermédiaires, base), accès réseau
-(sources de données et API OpenStreetMap).
+pour `0_download_raw.py` (sources de données et API OpenStreetMap) ; les étapes
+1 à 7 tournent avec `BUILD_OFFLINE=1`.
 
-`.dockerignore` exclut `data/` et `sources/` : la construction les génère
-elle-même.
+`.dockerignore` exclut `raw/`, `data/` et `sources/` : la construction les
+génère elle-même.
 
 `docker-compose.yml` lance deux services :
 - **`api`** : l’étape `api` du `Dockerfile` (`target: api`), avec la base
@@ -299,6 +345,7 @@ workers). Les images de base sont épinglées par digest : pour en changer,
 
 ```bash
 python3 build_data/reset_database.py   # supprime data/apigeo.db
+python3 build_data/0_download_raw.py --refresh   # nouvelles versions des sources dans raw/
 python3 build_data/1_download_decoupage_administratif_data.py
 python3 build_data/2_download_geometries_ign.py
 python3 build_data/3_convert_admin_express_into_geojson.py
@@ -310,8 +357,9 @@ python3 build_data/7_load_into_spatialite.py
 
 Ou une nouvelle image Docker avec un nouveau `DATA_VERSION`.
 
-Pour l’AOM seulement (nouveau millésime RT) : mettre à jour `AOM_SOURCE_URL`
-puis relancer le script 1 et les étapes 6 → 7.
+Pour l’AOM seulement (nouveau millésime RT) : mettre à jour `AOM_SOURCE_URL`,
+lancer `python3 build_data/0_download_raw.py --refresh aom`, puis le script 1
+et les étapes 6 → 7.
 
 Après chaque reconstruction, les premières requêtes sont lentes (cache disque
 froid) : avec docker compose, changer `DATA_VERSION` puis lancer
