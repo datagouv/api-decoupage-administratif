@@ -7,7 +7,8 @@ boost=population multiplie le score par 1 + population / 100000) : mêmes
 résultats et mêmes _score (à l'arrondi flottant près). Voir SCORING_LEGACY.md.
 
 Tables (build_data/sql/, construites par build_data/7_load_into_spatialite.py) :
-char_fold, nom_postings, nom_idf, nom_norm.
+char_fold, et les tables de mots d'un index : nom_postings, nom_idf, nom_norm
+(listes de l'API) ou history_nom_* (/historique_communes, sans population).
 
 Différences voulues avec l'API historique :
 - nom exact en tête : comparé à la requête normalisée (normalize_string),
@@ -50,7 +51,7 @@ NOM_DEFAULT_LIMIT = 50
 #    population du nom (boost=population), lue dans nom_norm.
 # CROSS JOIN et MATERIALIZED fixent le plan (sinon SQLite parcourt tous les
 # postings ou toute la vue : 30-40 ms au lieu de 1,5 ms).
-NOM_RANKED_CTE = """
+_NOM_RANKED_CTE_TEMPLATE = """
 chars(pos, out) AS (
   SELECT 0, ''
   UNION ALL
@@ -79,22 +80,41 @@ exp AS MATERIALIZED (
            x.idf * (CASE WHEN x.word = q.w THEN 1.0
                          ELSE 1.0 / ln(max(3, length(x.word) - length(q.w))) END)
                  / (SELECT count(*) FROM q) AS qv
-    FROM q JOIN nom_idf x
+    FROM q JOIN __idf__ x
       ON x.collection = :nom_collection AND x.word >= q.w AND x.word < q.w || '{'
   )
 ),
 scored AS (
   SELECT p.code, count(DISTINCT e.i) AS matched,
          sum(CASE WHEN e.k = 1 THEN e.qv * p.tf * e.idf ELSE 0 END) AS dot
-  FROM exp e CROSS JOIN nom_postings p
+  FROM exp e CROSS JOIN __postings__ p
     ON p.collection = :nom_collection AND p.word = e.word
   GROUP BY p.code
 ),
 ranked(code, score, population) AS MATERIALIZED (
-  SELECT s.code, s.dot / ((SELECT sqrt(sum(qv * qv)) FROM exp) * d.norm), d.population
-  FROM scored s JOIN nom_norm d ON d.collection = :nom_collection AND d.code = s.code
+  SELECT s.code, s.dot / ((SELECT sqrt(sum(qv * qv)) FROM exp) * d.norm), __population__
+  FROM scored s JOIN __norm__ d ON d.collection = :nom_collection AND d.code = s.code
   WHERE s.matched = (SELECT count(*) FROM q)
 )"""
+
+# Index de recherche : préfixe des tables de mots → nom_norm a une colonne
+# population (boost=population). Liste fixe : le préfixe entre dans le SQL.
+NOM_INDEXES = {"nom_": True, "history_nom_": False}
+
+
+def nom_ranked_cte(index: str = "nom_") -> str:
+    """CTE ranked de l'index (clé de NOM_INDEXES) ; population NULL sans
+    colonne population."""
+    with_population = NOM_INDEXES[index]
+    return (
+        _NOM_RANKED_CTE_TEMPLATE.replace("__idf__", f"{index}idf")
+        .replace("__postings__", f"{index}postings")
+        .replace("__norm__", f"{index}norm")
+        .replace("__population__", "d.population" if with_population else "NULL")
+    )
+
+
+NOM_RANKED_CTE = nom_ranked_cte("nom_")
 
 # Score d'une ligne de la recherche, à passer aux expressions JSON (score_sql).
 NOM_SCORE_SQL = "t.score"
@@ -150,6 +170,7 @@ def nom_search_rows(
     offset: int = 0,
     boost_population: bool = False,
     join_sql: str = "",
+    index: str = "nom_",
 ) -> list:
     """
     Recherche par nom en une requête SQL : objets JSON (première colonne) des
@@ -162,8 +183,12 @@ def nom_search_rows(
     score avec NOM_SCORE_SQL. nom : requête brute (découpée en SQL) ;
     nom_query : requête normalisée (normalize_nom_query). boost_population :
     score × (1 + population / 100000), sans nom exact en tête, comme l'API
-    historique. join_sql : jointures de row_json_sql sur « c ».
+    historique. join_sql : jointures de row_json_sql sur « c ». index :
+    tables de mots (clé de NOM_INDEXES) ; boost_population exige un index
+    avec population.
     """
+    if boost_population and not NOM_INDEXES[index]:
+        raise ValueError(f"index {index} sans population : pas de boost")
     filters = f"SELECT {key_column}, nom_recherche FROM {table}{where}"
     if len(nom_query) < NOM_MIN_LENGTH:
         filters += " AND nom_recherche = :nom_query"
@@ -176,7 +201,7 @@ def nom_search_rows(
     # top : les seules lignes de la page (clé, score, rang), sur des colonnes
     # légères ; les objets JSON ne sont construits que pour elles.
     sql = f"""
-        WITH RECURSIVE {NOM_RANKED_CTE},
+        WITH RECURSIVE {nom_ranked_cte(index)},
         top AS MATERIALIZED (
           SELECT f.{key_column} AS code, {score} AS score, {exact} AS exact
           FROM ranked r CROSS JOIN ({filters}) AS f ON f.{key_column} = r.code

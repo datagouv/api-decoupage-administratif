@@ -37,3 +37,8 @@ REGIONS_URL = (
 
 ADMIN_EXPRESS_URL = "https://data.geopf.fr/telechargement/download/ADMIN-EXPRESS/ADMIN-EXPRESS_4-0__GPKG_WGS84G_FRA_2026-01-19/ADMIN-EXPRESS_4-0__GPKG_WGS84G_FRA_2026-01-19.7z"
 OSM_COMMUNES_COM_COMMUNES_NOT_IN_ADMIN_EXPRESS_URL = "https://contours-administratifs.s3.rbx.io.cloud.ovh.net/2026/shp/osm-communes-com-without-admin-express.zip"
+
+# Historique des communes depuis 1943 (INSEE, COG) : /historique_communes
+COMMUNES_HISTORY_URL = (
+    "https://www.insee.fr/fr/statistiques/fichier/8740222/v_commune_depuis_1943.csv"
+)

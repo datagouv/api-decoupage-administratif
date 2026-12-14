@@ -1,7 +1,11 @@
 -- char_fold : ce que la recherche par nom de l'API historique (api-geo,
 -- normalizeString : lodash deburr puis minuscules) fait de chaque caractère.
--- Lu par build_data/sql/nom_index.sql (construction) et par app/nom_search.py
--- (découpage de la requête). Tables fixes, générées une fois :
+-- Lu par build_data/sql/nom_words.sql (construction des index nom_ et
+-- history_nom_) et par app/nom_search.py (découpage de la requête). Partagée
+-- par les deux index : build_data/7_load_into_spatialite.py
+-- (ensure_char_fold) la crée si elle manque et s'arrête si elle diffère de ce
+-- fichier ; après une modification, --migrate-char-fold la remplace et
+-- reconstruit les deux. Tables fixes, générées une fois :
 --   a-z → eux-mêmes ; A-Z → minuscules ;
 --   ' → ' (gardé pour l'élision d'/l', retiré ensuite) ;
 --   espace, tabulation, retours à la ligne, - → espace (séparateurs de lunr) ;

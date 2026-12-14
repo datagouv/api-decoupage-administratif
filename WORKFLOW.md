@@ -33,6 +33,8 @@ Télécharge et prépare toutes les données tabulaires. Les URL sources sont da
 - `intercos.csv`, `interco_members.csv`, `interco_enriched.csv`
 - `aom.csv`, `aom_commune.csv`, `base-rt-aom.ods`
 - `mairies.geojson.gz`
+- `v_commune_depuis_1943.csv` : historique des communes INSEE, enregistré tel
+  quel (`/historique_communes`)
 
 **Enrichissements intégrés :**
 - SIREN communes (Banatic)
@@ -121,21 +123,35 @@ Charge tout dans `data/apigeo.db` (chemin modifiable avec `DB_FILE`), une base
   `GEOMETRY_COLUMNS`) : lire surface/centre/bbox ne parcourt pas le contour
 - Vues : `communes`, `departements`, `regions`, `interco`, `aom`
 - Index (codes, `nom_recherche`, bbox)
-- Tables de la recherche par nom (`nom=`), en SQL après les vues
-  (`build_data/sql/char_fold.sql` puis `build_data/sql/nom_index.sql`) :
-  `char_fold`, `nom_postings`, `nom_idf`, `nom_norm`, un index par liste de
+- Tables de la recherche par nom (`nom=`), en SQL après les vues, en une
+  transaction (`build_data/sql/nom_index.sql`, `nom_words.sql`,
+  `nom_population.sql`) :
+  `nom_postings`, `nom_idf`, `nom_norm`, un index par liste de
   l’API (communes, communes associées/déléguées, départements, régions, EPCI,
   groupements, AOM). Environ 9 Mo. Elles ne lisent que les noms (et la
   population pour `boost=population`) : `--migrate-nom-index` les reconstruit
   seules, en quelques secondes. SQLite doit avoir ses fonctions
   mathématiques (`ln`, `sqrt` : Debian, image de l’API). Voir
   [SCORING_LEGACY.md](SCORING_LEGACY.md).
+- Historique des communes (`/historique_communes`), indépendant des autres
+  tables, en une transaction : `communes_simple_history` (colonnes du fichier
+  INSEE en minuscules, `code_departement`, `nom_recherche` sur `libelle`) et
+  son index de nom `history_nom_postings`, `history_nom_idf`,
+  `history_nom_norm` (même modèle `nom_words.sql`, sans population).
+  `--migrate-communes-history` le recharge seul (quelques secondes).
+- `char_fold` (`build_data/sql/char_fold.sql`) est partagée par les deux
+  index : chaque étape la crée si elle manque et s’arrête si elle diffère du
+  fichier, car reconstruire un seul index le rendrait incohérent avec
+  l’autre. Après une modification de `char_fold.sql`,
+  `--migrate-char-fold` la remplace et reconstruit les deux index.
 
 ```bash
 # Migrations partielles (sans rechargement complet)
 python3 build_data/7_load_into_spatialite.py --migrate-bbox
 python3 build_data/7_load_into_spatialite.py --migrate-admin-geometries
 python3 build_data/7_load_into_spatialite.py --migrate-nom-index
+python3 build_data/7_load_into_spatialite.py --migrate-communes-history
+python3 build_data/7_load_into_spatialite.py --migrate-char-fold
 ```
 
 > ⚠️ Cette étape demande beaucoup de mémoire : elle a été tuée par manque de
@@ -379,6 +395,21 @@ Fonctionnement :
 
 ### AOM (`/aom`)
 - `GET /aom`, `GET /aom/{code}`, `GET /aom/{code}/communes`
+
+### Historique des communes (`/historique_communes`)
+- `GET /historique_communes` : lignes du fichier INSEE `v_commune_depuis_1943.csv`
+  (COM et ARM depuis 1943), toutes les colonnes en minuscules et
+  `code_departement` ; `date_fin` null : la commune existe encore. Tout par
+  défaut (42 333 lignes), tri par `com` puis `date_debut`.
+- `date_debut`, `date_fin` (AAAA-MM-JJ, l’une ou l’autre) : lignes qui
+  existaient au moins un jour de la période (`date_debut=1998-01-17` : après ;
+  `date_fin=2006-08-28` : avant ; les deux : entre). 422 si le format ou le
+  jour est invalide, 400 si `date_debut` > `date_fin`.
+- `nom` : recherche sur `libelle` (avec l’article : `Le Mans`), mêmes règles
+  que les autres listes, sans `boost`.
+- `code` : `com` contenant ce texte, casse ignorée (`%` et `_` littéraux) ;
+  `codeDepartement` : code département exact (2 caractères, 3 pour 97x/98x).
+- Tous les paramètres se cumulent ; `limit`, `offset`.
 
 ### Divers
 - `GET /stats`, `GET /health`

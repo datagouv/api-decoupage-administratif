@@ -18,6 +18,12 @@ from sqlalchemy.orm import Session
 from starlette.middleware.cors import CORSMiddleware
 from starlette.middleware.gzip import GZipMiddleware
 
+from app.communes_history import (
+    COMMUNES_HISTORY_PARAMS,
+    CommuneHistorySchema,
+    list_communes_history,
+    reject_unknown_history_params,
+)
 from app.database import SQLALCHEMY_MONITOR_EACH, engine, get_db, is_query_timeout
 from app.entities.aom import (
     AOM_LIST_PARAMS,
@@ -409,6 +415,7 @@ async def root():
             "communes_associees_deleguees": "/communes_associees_deleguees",
             "communes_par_region": "/communes?region={reg}",
             "recherche": "/communes?nom={nom}",
+            "historique_communes": "/historique_communes",
             "health": "/health",
         },
     }
@@ -1381,6 +1388,54 @@ def get_aom_by_code(
     """
     try:
         content = get_aom_entity_by_code(code, fields, format, db, geometry)
+        return json_text_response(content)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise server_error(e)
+
+
+@app.get(
+    "/historique_communes",
+    dependencies=[Depends(reject_unknown_history_params)],
+    response_model=List[CommuneHistorySchema],
+    response_model_exclude_unset=True,
+    tags=["Historique des communes"],
+    summary="Historique des communes depuis 1943",
+)
+def list_history_communes(
+    nom: Optional[str] = COMMUNES_HISTORY_PARAMS["nom"],
+    code: Optional[str] = COMMUNES_HISTORY_PARAMS["code"],
+    codeDepartement: Optional[str] = COMMUNES_HISTORY_PARAMS["codeDepartement"],
+    date_debut: Optional[str] = COMMUNES_HISTORY_PARAMS["date_debut"],
+    date_fin: Optional[str] = COMMUNES_HISTORY_PARAMS["date_fin"],
+    limit: Optional[int] = COMMUNES_HISTORY_PARAMS["limit"],
+    offset: int = COMMUNES_HISTORY_PARAMS["offset"],
+    db: Session = Depends(get_db),
+):
+    """
+    Historique des communes et arrondissements municipaux depuis 1943
+    (fichier INSEE v_commune_depuis_1943.csv, colonnes en minuscules).
+
+    Période **date_debut** / **date_fin** (AAAA-MM-JJ, l'une ou l'autre
+    facultative) : lignes qui existaient au moins un jour de la période.
+    date_fin null dans la réponse : la commune existe encore.
+    Recherche **nom** (sur libelle) : nom exact en tête puis tri par
+    pertinence, champ `_score`. **code** : code INSEE contenant ce texte
+    (casse ignorée) ; **codeDepartement** : code département exact.
+    Les paramètres se cumulent. Un paramètre inconnu donne une erreur 400.
+    """
+    try:
+        content = list_communes_history(
+            db,
+            nom=nom,
+            code=code,
+            code_departement=codeDepartement,
+            date_debut=date_debut,
+            date_fin=date_fin,
+            limit=limit,
+            offset=offset,
+        )
         return json_text_response(content)
     except HTTPException:
         raise

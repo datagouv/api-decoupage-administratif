@@ -14,6 +14,7 @@ Produit dans data/ :
 - departements.csv, regions.csv
 - intercos.csv, interco_members.csv, interco_enriched.csv
 - aom.csv, aom_commune.csv, base-rt-aom.ods
+- v_commune_depuis_1943.csv (historique des communes INSEE, tel quel)
 - mairies.geojson.gz, siren_insee_mapping.csv
 """
 
@@ -31,6 +32,7 @@ from download_urls import (
     BANATIC_INTERCO_URL,
     BANATIC_SIREN_URL,
     COG_URL,
+    COMMUNES_HISTORY_URL,
     DEPARTEMENTS_URL,
     INTERCO_LIST_URL,
     INTERCO_MEMBERS_URL,
@@ -52,6 +54,9 @@ INTERCO_MEMBERS_FILE = os.path.join(DATA_DIR, "interco_members.csv")
 AOM_SOURCE_FILE = os.path.join(DATA_DIR, "base-rt-aom.ods")
 AOM_FILE = os.path.join(DATA_DIR, "aom.csv")
 AOM_COMMUNE_FILE = os.path.join(DATA_DIR, "aom_commune.csv")
+
+# Historique des communes depuis 1943 (INSEE), chargé par l'étape 7
+COMMUNES_HISTORY_FILE = os.path.join(DATA_DIR, "v_commune_depuis_1943.csv")
 
 
 def download_communes_siren():
@@ -1109,6 +1114,21 @@ def download_and_prepare_aom(
     return aom_df, composition_df
 
 
+def download_communes_history():
+    """
+    Historique des communes depuis 1943 (INSEE) : fichier enregistré tel
+    quel, chargé par l'étape 7 (table communes_simple_history).
+    """
+    print("\n" + "=" * 80)
+    print("DOWNLOADING COMMUNES HISTORY FROM INSEE")
+    print("=" * 80)
+    response = requests.get(COMMUNES_HISTORY_URL, timeout=60)
+    response.raise_for_status()
+    with open(COMMUNES_HISTORY_FILE, "wb") as f:
+        f.write(response.content)
+    print(f"✓ Saved {COMMUNES_HISTORY_FILE} ({len(response.content)} bytes)")
+
+
 def download_decoupage_administratif_data(force_aom_download: bool = False):
     """Exécute l'ensemble des téléchargements et préparations."""
     download_and_filter_communes()
@@ -1120,6 +1140,8 @@ def download_decoupage_administratif_data(force_aom_download: bool = False):
     enrich_interco_with_communes(interco_df, members_df)
 
     download_and_prepare_aom(force_download=force_aom_download)
+
+    download_communes_history()
 
 
 if __name__ == "__main__":
@@ -1135,6 +1157,7 @@ if __name__ == "__main__":
     print("  ✓ Départements et régions")
     print("  ✓ Intercommunalités (avec communes résolues)")
     print("  ✓ AOM (aom.csv, aom_commune.csv)")
+    print("  ✓ Historique des communes (v_commune_depuis_1943.csv)")
     print("\nNext steps:")
     print("  1. python3 2_download_geometries_ign.py")
     print("  2. python3 3_convert_admin_express_into_geojson.py")

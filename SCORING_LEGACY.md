@@ -175,9 +175,12 @@ again by the SQL version:
 | `nom_idf (collection, word, idf)` | 1 + ln(names in the collection / names with the word) | 43,774 |
 | `nom_norm (collection, code, norm, population)` | Length of each name's TF-IDF vector, and the population for `boost=population` | 49,271 |
 
-Files: `build_data/sql/char_fold.sql`, `build_data/sql/nom_index.sql`, run by
-`build_nom_index` at the end of `build_data/7_load_into_spatialite.py`
-(after the views), or alone on an existing database:
+Files: `build_data/sql/char_fold.sql`, then `nom_index.sql` (the names),
+`nom_words.sql` (the word tables, a template shared with the
+`/historique_communes` index `history_nom_*`) and `nom_population.sql`, run in
+one transaction by `build_nom_index` at the end of
+`build_data/7_load_into_spatialite.py` (after the views), or alone on an
+existing database:
 
 ```sh
 python3 build_data/7_load_into_spatialite.py --migrate-nom-index

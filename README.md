@@ -114,6 +114,15 @@ GET /groupement_collectivites_territoriales/{code}
 GET /groupement_collectivites_territoriales/{code}/communes  # ?fields=competences
 ```
 
+### Historique des communes
+
+```bash
+GET /historique_communes               # COM et ARM depuis 1943 (INSEE)
+GET /historique_communes?date_debut=1979-06-12&date_fin=1987-01-24
+GET /historique_communes?nom=Le Mans&codeDepartement=72
+GET /historique_communes?code=2a0
+```
+
 ### Statistiques
 
 ```bash
@@ -171,6 +180,7 @@ apigeo2/
 | Régions | `regions_metadata` | `regions_geometries` | — |
 | Intercos | `interco_metadata` | `interco_geometries` | `commune_interco_associations`, `interco_commune` |
 | AOM | `aom_metadata` | `aom_geometries` | `aom_commune` |
+| Historique des communes | `communes_simple_history` | — | — |
 
 ## 🔧 Scripts utilitaires
 
@@ -184,6 +194,9 @@ python3 build_data/7_load_into_spatialite.py --migrate-bbox
 
 # Tables de la recherche par nom seules (base existante, quelques secondes)
 python3 build_data/7_load_into_spatialite.py --migrate-nom-index
+
+# Historique des communes seul (/historique_communes, base existante)
+python3 build_data/7_load_into_spatialite.py --migrate-communes-history
 ```
 
 ### Accès direct à la base

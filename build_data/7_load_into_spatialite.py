@@ -79,6 +79,26 @@ MAIRIES_GEOJSON = os.path.join(DATA_DIR, "mairies.geojson.gz")
 SQL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sql")
 CHAR_FOLD_SQL = os.path.join(SQL_DIR, "char_fold.sql")
 NOM_INDEX_SQL = os.path.join(SQL_DIR, "nom_index.sql")
+NOM_WORDS_SQL = os.path.join(SQL_DIR, "nom_words.sql")
+NOM_POPULATION_SQL = os.path.join(SQL_DIR, "nom_population.sql")
+# Index de nom_words.sql : préfixe des tables → type de la clé des lignes.
+NOM_WORDS_INDEXES = {"nom_": "TEXT", "history_nom_": "INTEGER"}
+
+# Historique des communes depuis 1943 (INSEE, téléchargé par l'étape 1) :
+# table communes_simple_history et son index de recherche history_nom_*,
+# indépendants des autres tables (/historique_communes).
+COMMUNES_HISTORY_CSV = os.path.join(DATA_DIR, "v_commune_depuis_1943.csv")
+COMMUNES_HISTORY_SQL = os.path.join(SQL_DIR, "communes_history.sql")
+COMMUNES_HISTORY_COLUMNS = (
+    "typecom",
+    "com",
+    "tncc",
+    "ncc",
+    "nccenr",
+    "libelle",
+    "date_debut",
+    "date_fin",
+)
 
 chef_lieu_com = {
     "975": "97502",
@@ -1946,29 +1966,108 @@ def create_aom_view(engine):
     print("✓ View 'aom' created successfully (using pre-computed GeoJSON)")
 
 
+def check_math_functions(conn) -> None:
+    """Arrête la construction si SQLite n'a pas ln et sqrt (index de nom)."""
+    try:
+        conn.execute("SELECT ln(2), sqrt(4)")
+    except Exception as e:
+        print(
+            f"❌ SQLite sans fonctions mathématiques ({e}) : la recherche "
+            "par nom en a besoin (SQLite 3.35+ compilé avec "
+            "SQLITE_ENABLE_MATH_FUNCTIONS, cas de Debian et de l'image)."
+        )
+        sys.exit(1)
+
+
+def read_sql_file(path: str) -> str:
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+def nom_words_sql(prefix: str) -> str:
+    """
+    SQL des tables de mots {prefix}postings, {prefix}idf, {prefix}norm d'un
+    index de nom (build_data/sql/nom_words.sql), à partir de la table
+    temporaire nom_source. prefix : une clé de NOM_WORDS_INDEXES.
+    """
+    return (
+        read_sql_file(NOM_WORDS_SQL)
+        .replace("@prefix@", prefix)
+        .replace("@code_type@", NOM_WORDS_INDEXES[prefix])
+    )
+
+
+def run_in_transaction(conn, *scripts: str) -> None:
+    """
+    Scripts SQL en une seule transaction : une API qui lit la base pendant
+    une migration voit les anciennes tables ou les nouvelles, jamais une
+    table supprimée ou à moitié remplie.
+    """
+    conn.executescript("BEGIN;\n" + "\n".join(scripts) + "\nCOMMIT;")
+
+
+def char_fold_differences(conn) -> int:
+    """Lignes de char_fold qui diffèrent de build_data/sql/char_fold.sql."""
+    expected = read_sql_file(CHAR_FOLD_SQL).replace(
+        "char_fold", "temp.char_fold_expected"
+    )
+    conn.executescript(expected)
+    differences = conn.execute("""
+        SELECT (SELECT count(*) FROM (SELECT c, f FROM main.char_fold
+                EXCEPT SELECT c, f FROM temp.char_fold_expected))
+             + (SELECT count(*) FROM (SELECT c, f FROM temp.char_fold_expected
+                EXCEPT SELECT c, f FROM main.char_fold))
+    """).fetchone()[0]
+    conn.executescript("DROP TABLE temp.char_fold_expected;")
+    return differences
+
+
+def ensure_char_fold(conn) -> None:
+    """
+    char_fold, partagé par les index nom_ (listes de l'API) et history_nom_
+    (/historique_communes) : leurs mots sont découpés avec elle, comme la
+    requête. Créée si elle manque, gardée telle quelle si elle est identique
+    à build_data/sql/char_fold.sql. Différente : arrêt, car reconstruire un
+    seul index le rendrait incohérent avec l'autre ; --migrate-char-fold la
+    remplace et reconstruit les deux.
+    """
+    exists = conn.execute(
+        "SELECT 1 FROM main.sqlite_master WHERE type = 'table' AND name = 'char_fold'"
+    ).fetchone()
+    if not exists:
+        run_in_transaction(conn, read_sql_file(CHAR_FOLD_SQL), "ANALYZE char_fold;")
+        return
+    differences = char_fold_differences(conn)
+    if differences:
+        print(
+            f"❌ char_fold diffère de {CHAR_FOLD_SQL} ({differences} lignes) : "
+            "les index nom_ et history_nom_ en dépendent tous les deux. "
+            "Lancer python build_data/7_load_into_spatialite.py "
+            "--migrate-char-fold (remplace char_fold et reconstruit les deux)."
+        )
+        sys.exit(1)
+
+
 def build_nom_index(engine) -> None:
     """
-    Tables de la recherche par nom (char_fold, nom_postings, nom_idf,
-    nom_norm), en SQL : build_data/sql/char_fold.sql puis nom_index.sql. Ne
-    lit que les noms des vues : relancé seul par --migrate-nom-index.
+    Tables de la recherche par nom des listes (nom_postings, nom_idf,
+    nom_norm), en SQL et en une transaction : build_data/sql/nom_index.sql,
+    nom_words.sql (préfixe nom_) puis nom_population.sql ; char_fold par
+    ensure_char_fold. Ne lit que les noms des vues : relancé seul par
+    --migrate-nom-index.
     """
     print("\nBuilding name search tables (nom_postings, nom_idf, nom_norm)...")
     raw = engine.raw_connection()
     try:
         conn = raw.driver_connection
-        try:
-            conn.execute("SELECT ln(2), sqrt(4)")
-        except Exception as e:
-            print(
-                f"❌ SQLite sans fonctions mathématiques ({e}) : la recherche "
-                "par nom en a besoin (SQLite 3.35+ compilé avec "
-                "SQLITE_ENABLE_MATH_FUNCTIONS, cas de Debian et de l'image)."
-            )
-            sys.exit(1)
-        for path in (CHAR_FOLD_SQL, NOM_INDEX_SQL):
-            with open(path, encoding="utf-8") as f:
-                conn.executescript(f.read())
-        conn.commit()
+        check_math_functions(conn)
+        ensure_char_fold(conn)
+        run_in_transaction(
+            conn,
+            read_sql_file(NOM_INDEX_SQL),
+            nom_words_sql("nom_"),
+            read_sql_file(NOM_POPULATION_SQL),
+        )
         for table in ("char_fold", "nom_postings", "nom_idf", "nom_norm"):
             count = conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
             print(f"  {table}: {count} rows")
@@ -1984,6 +2083,135 @@ def migrate_nom_index():
     print("=" * 60)
     engine = create_database_connection()
     build_nom_index(engine)
+    print("\n✓ Migration terminée. Redémarrez l'API si elle tourne déjà.")
+
+
+def load_communes_history(engine) -> None:
+    """
+    Historique des communes depuis 1943 (/historique_communes) : table
+    communes_simple_history (colonnes du fichier INSEE en minuscules, id,
+    code_departement, nom_recherche) et son index de nom history_nom_* (sur libelle), en une
+    transaction. Ne dépend d'aucune autre table que char_fold
+    (ensure_char_fold). Relancé seul par --migrate-communes-history.
+    """
+    print("\nLoading communes history (communes_simple_history)...")
+    if not os.path.exists(COMMUNES_HISTORY_CSV):
+        print(
+            f"❌ {COMMUNES_HISTORY_CSV} absent : lancer d'abord "
+            "build_data/1_download_decoupage_administratif_data.py"
+        )
+        sys.exit(1)
+    df = pd.read_csv(
+        COMMUNES_HISTORY_CSV, dtype=str, keep_default_na=False, encoding="utf-8"
+    )
+    df.columns = df.columns.str.lower()
+    missing = set(COMMUNES_HISTORY_COLUMNS) - set(df.columns)
+    if missing:
+        print(f"❌ Colonnes absentes de {COMMUNES_HISTORY_CSV} : {sorted(missing)}")
+        sys.exit(1)
+    rows = [
+        (
+            *(row[c] for c in COMMUNES_HISTORY_COLUMNS[:-1]),
+            # Sans date de fin : la commune existe encore.
+            row["date_fin"] or None,
+            normalize_string(row["libelle"]),
+        )
+        for row in df.to_dict("records")
+    ]
+    columns = ", ".join((*COMMUNES_HISTORY_COLUMNS, "nom_recherche"))
+    raw = engine.raw_connection()
+    try:
+        conn = raw.driver_connection
+        check_math_functions(conn)
+        ensure_char_fold(conn)
+        # Lignes du fichier dans une table temporaire, puis la table et son
+        # index remplacés en une transaction.
+        conn.executescript(f"""
+            DROP TABLE IF EXISTS temp.history_source;
+            CREATE TEMP TABLE history_source ({columns});
+        """)
+        conn.executemany(
+            f"INSERT INTO temp.history_source ({columns}) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            rows,
+        )
+        conn.commit()
+        run_in_transaction(
+            conn,
+            f"""
+            DROP TABLE IF EXISTS communes_simple_history;
+            CREATE TABLE communes_simple_history (
+              id INTEGER PRIMARY KEY,
+              typecom TEXT NOT NULL,
+              com TEXT NOT NULL,
+              code_departement TEXT NOT NULL,
+              tncc TEXT,
+              ncc TEXT,
+              nccenr TEXT,
+              libelle TEXT NOT NULL,
+              date_debut TEXT NOT NULL,
+              date_fin TEXT,
+              nom_recherche TEXT NOT NULL
+            );
+            -- code_departement : 3 premiers caractères de com pour les
+            -- codes en 97 et 98 (outre-mer), 2 premiers sinon (2A, 2B).
+            INSERT INTO communes_simple_history ({columns}, code_departement)
+              SELECT {columns},
+                     CASE WHEN substr(com, 1, 2) IN ('97', '98')
+                          THEN substr(com, 1, 3) ELSE substr(com, 1, 2) END
+              FROM temp.history_source;
+            DROP TABLE temp.history_source;
+            """,
+            read_sql_file(COMMUNES_HISTORY_SQL),
+            nom_words_sql("history_nom_"),
+            "DROP TABLE temp.nom_source;",
+        )
+        for table in (
+            "communes_simple_history",
+            "history_nom_postings",
+            "history_nom_idf",
+            "history_nom_norm",
+        ):
+            count = conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+            print(f"  {table}: {count} rows")
+    finally:
+        raw.close()
+    print("✓ Communes history loaded")
+
+
+def migrate_communes_history():
+    """Charge ou recharge l'historique des communes sur une base existante."""
+    print("=" * 60)
+    print("MIGRATE COMMUNES HISTORY (existing database)")
+    print("=" * 60)
+    engine = create_database_connection()
+    load_communes_history(engine)
+    print("\n✓ Migration terminée. Redémarrez l'API si elle tourne déjà.")
+
+
+def migrate_char_fold():
+    """
+    Remplace char_fold par build_data/sql/char_fold.sql (après une
+    modification de ce fichier) et reconstruit les index qui en dépendent :
+    nom_ si la base a les vues des listes, history_nom_ si elle a
+    l'historique des communes.
+    """
+    print("=" * 60)
+    print("MIGRATE CHAR_FOLD (existing database)")
+    print("=" * 60)
+    engine = create_database_connection()
+    raw = engine.raw_connection()
+    try:
+        conn = raw.driver_connection
+        run_in_transaction(conn, read_sql_file(CHAR_FOLD_SQL), "ANALYZE char_fold;")
+        tables = {row[0] for row in conn.execute("SELECT name FROM main.sqlite_master")}
+    finally:
+        raw.close()
+    print("✓ char_fold replaced")
+    if "communes" in tables:
+        build_nom_index(engine)
+    if "communes_simple_history" in tables:
+        load_communes_history(engine)
     print("\n✓ Migration terminée. Redémarrez l'API si elle tourne déjà.")
 
 
@@ -2125,6 +2353,9 @@ def main():
     # Name search tables (read the views)
     build_nom_index(engine)
 
+    # Communes history since 1943 (/historique_communes, its own tables)
+    load_communes_history(engine)
+
     # Print statistics
     print_statistics(engine)
 
@@ -2211,5 +2442,9 @@ if __name__ == "__main__":
         migrate_admin_geometries()
     elif len(sys.argv) > 1 and sys.argv[1] == "--migrate-nom-index":
         migrate_nom_index()
+    elif len(sys.argv) > 1 and sys.argv[1] == "--migrate-communes-history":
+        migrate_communes_history()
+    elif len(sys.argv) > 1 and sys.argv[1] == "--migrate-char-fold":
+        migrate_char_fold()
     else:
         main()
