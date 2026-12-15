@@ -14,17 +14,20 @@ MOUVEMENTS_URL = (
 # celui du nouveau zip sur cette page et changer BANATIC_SIREN_YEAR.
 BANATIC_SIREN_URL = "https://www.banatic.interieur.gouv.fr/consultation/api/lien/telecharger/0563cd01-bc04-4241-892e-28ad6e91c6e0"
 BANATIC_SIREN_YEAR = "2026"
-# Lien vers un donnée 2025 mais pas de 2026 identique sur https://www.data.gouv.fr/datasets/base-nationale-sur-les-intercommunalites
-# perimetre-epci-a-fp.csv
-BANATIC_INTERCO_URL = (
-    "https://www.data.gouv.fr/api/1/datasets/r/6e05c448-62cc-4470-aa0f-4f31adea0bc4"
-)
+# EPCI à fiscalité propre (DGCL), page « Liste et composition des EPCI à
+# fiscalité propre » :
+# https://www.collectivites-locales.gouv.fr/etudes-et-statistiques/acces-aux-statistiques-par-thematique/perimetre-des-intercommunalites/liste-et-composition-des-epci-fiscalite-propre
+# - epcicom<année>.xlsx : une ligne par commune membre (mêmes colonnes que
+#   perimetre-epci-a-fp.csv de BANATIC sur data.gouv.fr, resté en 2025) ;
+# - epcisanscom<année>.xlsx : une ligne par EPCI (liste des EPCI de l'API ; les
+#   autres groupements viennent de l'export BANATIC, INTERCO_MEMBERS_URL).
+# Les fichiers des années passées ne restent pas à la même adresse : chaque
+# année, prendre les deux liens de cette page et changer DGCL_EPCI_YEAR (les
+# onglets lus sont Epcicom<année> et Epcisanscom<année>).
+DGCL_EPCI_YEAR = "2026"
+BANATIC_INTERCO_URL = "https://www.collectivites-locales.gouv.fr/files/files/Etudes-et-statistiques/DESL/2026/EPCI/epcicom2026.xlsx"
+DGCL_EPCI_LIST_URL = "https://www.collectivites-locales.gouv.fr/files/files/Etudes-et-statistiques/DESL/2026/EPCI/epcisanscom2026.xlsx"
 LAPOSTE_URL = "https://data.laposte.fr/data-fair/api/v1/datasets/laposte-hexasmal/data-files/019HexaSmal.csv"
-# Lien vers un donnée 2025 mais pas de 2026 identique sur https://www.data.gouv.fr/datasets/base-nationale-sur-les-intercommunalites
-# liste-des-groupements-france-entiere-20250127.csv
-INTERCO_LIST_URL = (
-    "https://www.data.gouv.fr/api/1/datasets/r/25571b3e-a5ce-4567-bfb4-650504644d7b"
-)
 # Problème = export à date donc pas moyen par défaut d'être consistant...
 INTERCO_MEMBERS_URL = "https://www.banatic.interieur.gouv.fr/consultation/api/export/pregenere/telecharger/France"
 
@@ -83,12 +86,18 @@ SOURCES = {
         f"banatic_siren_insee_{BANATIC_SIREN_YEAR}.zip",
         None,
     ),
+    # Noms dans raw/ selon DGCL_EPCI_YEAR : un changement d'année les
+    # télécharge de nouveau.
     "banatic_perimetre_epci": (
         BANATIC_INTERCO_URL,
-        "banatic_perimetre_epci_fp.csv",
+        f"dgcl_epcicom_{DGCL_EPCI_YEAR}.xlsx",
         None,
     ),
-    "banatic_groupements": (INTERCO_LIST_URL, "banatic_groupements.csv", None),
+    "dgcl_epci_list": (
+        DGCL_EPCI_LIST_URL,
+        f"dgcl_epcisanscom_{DGCL_EPCI_YEAR}.xlsx",
+        None,
+    ),
     "banatic_membres": (
         INTERCO_MEMBERS_URL,
         "banatic_membres.xlsx",
