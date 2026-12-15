@@ -6,11 +6,14 @@ COG_URL = (
 MOUVEMENTS_URL = (
     "https://www.data.gouv.fr/api/1/datasets/r/1b96750d-08df-433b-a2d1-a8ea7545ece3"
 )
-# Lien vers un donnée 2025 mais pas de 2026 identique sur https://www.data.gouv.fr/datasets/base-nationale-sur-les-intercommunalites
-# correspondance-code-commune-siren.csv
-BANATIC_SIREN_URL = (
-    "https://www.data.gouv.fr/api/1/datasets/r/5d3cfdd0-00de-43fe-a5db-dffeacec6fc7"
-)
+# Correspondance code commune INSEE - SIREN : document « Tables de
+# correspondance Code Siren - Code Insee - Années 2015 à 2026 » de BANATIC,
+# listé sur https://www.banatic.interieur.gouv.fr/ressources/document
+# (Banatic_SirenInsee 2015_2026.zip, un fichier Banatic_SirenInsee<année>.xlsx
+# par année). Le lien est l'identifiant du document : chaque année, prendre
+# celui du nouveau zip sur cette page et changer BANATIC_SIREN_YEAR.
+BANATIC_SIREN_URL = "https://www.banatic.interieur.gouv.fr/consultation/api/lien/telecharger/0563cd01-bc04-4241-892e-28ad6e91c6e0"
+BANATIC_SIREN_YEAR = "2026"
 # Lien vers un donnée 2025 mais pas de 2026 identique sur https://www.data.gouv.fr/datasets/base-nationale-sur-les-intercommunalites
 # perimetre-epci-a-fp.csv
 BANATIC_INTERCO_URL = (
@@ -73,7 +76,13 @@ SOURCES = {
     "cog_mouvements": (MOUVEMENTS_URL, "cog_mouvements.csv", None),
     "cog_departements": (DEPARTEMENTS_URL, "cog_departements.csv", None),
     "cog_regions": (REGIONS_URL, "cog_regions.csv", None),
-    "banatic_siren": (BANATIC_SIREN_URL, "banatic_siren_communes.csv", None),
+    # Le zip BANATIC (toutes les années) ; son nom dans raw/ suit
+    # BANATIC_SIREN_YEAR, pour qu'un changement d'année le télécharge de nouveau.
+    "banatic_siren": (
+        BANATIC_SIREN_URL,
+        f"banatic_siren_insee_{BANATIC_SIREN_YEAR}.zip",
+        None,
+    ),
     "banatic_perimetre_epci": (
         BANATIC_INTERCO_URL,
         "banatic_perimetre_epci_fp.csv",

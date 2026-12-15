@@ -25,8 +25,10 @@ from __future__ import annotations
 import json
 import os
 import re
+import zipfile
 
 import pandas as pd
+from download_urls import BANATIC_SIREN_YEAR
 from raw_sources import raw_path
 
 # Directories
@@ -44,52 +46,50 @@ AOM_FILE = os.path.join(DATA_DIR, "aom.csv")
 AOM_COMMUNE_FILE = os.path.join(DATA_DIR, "aom_commune.csv")
 
 
+def read_banatic_siren(source, year: str) -> pd.DataFrame:
+    """COM -> Siren from the BANATIC zip of « Correspondance code commune INSEE
+    - SIREN » tables (one Banatic_SirenInsee<year>.xlsx per year)."""
+    member = f"Banatic_SirenInsee{year}.xlsx"
+    with zipfile.ZipFile(source) as archive:
+        if member not in archive.namelist():
+            raise RuntimeError(
+                f"{member} is not in {source} "
+                f"({', '.join(sorted(archive.namelist()))}). Check "
+                "BANATIC_SIREN_URL and BANATIC_SIREN_YEAR in download_urls.py."
+            )
+        with archive.open(member) as handle:
+            banatic_df = pd.read_excel(handle, dtype=str, engine="openpyxl")
+
+    print(f"✓ {member}: {len(banatic_df)} rows")
+    print(f"  Columns: {', '.join(banatic_df.columns)}")
+
+    banatic_df.columns = banatic_df.columns.str.strip()
+    missing = {"insee", "siren"} - set(banatic_df.columns)
+    if missing:
+        raise RuntimeError(f"{member}: missing columns {sorted(missing)}")
+
+    banatic_df = banatic_df.rename(columns={"insee": "COM", "siren": "Siren"})
+    banatic_df = banatic_df[["COM", "Siren"]].dropna()
+    banatic_df["COM"] = banatic_df["COM"].str.strip()
+    banatic_df["Siren"] = banatic_df["Siren"].str.strip()
+    return banatic_df.drop_duplicates(subset=["COM"], keep="first")
+
+
 def download_communes_siren():
     """Read the Banatic mapping between siren and cog commune (raw/)"""
 
     mapping_file = os.path.join(DATA_DIR, "siren_insee_mapping.csv")
     source = raw_path("banatic_siren")
-    print(f"\n📥 Loading Banatic SIREN data from {source}...")
+    print(f"\n📥 Loading Banatic SIREN data ({BANATIC_SIREN_YEAR}) from {source}...")
 
-    encodings = ["utf-8", "latin1", "cp1252", "iso-8859-1"]
-    banatic_df = None
-
-    for encoding in encodings:
-        try:
-            banatic_df = pd.read_csv(
-                source,
-                encoding=encoding,
-                dtype=str,
-                sep=";",  # Banatic uses semicolon separator
-            )
-            print(f"✓ Successfully loaded with encoding: {encoding}")
-            break
-        except Exception:
-            continue
-
-    if banatic_df is None:
-        print("❌ Could not load Banatic file with any encoding")
-        return None
-
-    print(f"✓ Banatic data loaded: {len(banatic_df)} rows")
-    print(f"  Columns: {', '.join(banatic_df.columns)}")
-
-    banatic_df.columns = banatic_df.columns.str.strip()
-    banatic_df = banatic_df.rename(columns={"Code INSEE de la commune": "COM"})
-
-    if "Siren" in banatic_df.columns:
-        banatic_df = banatic_df[["COM", "Siren"]].copy()
-        banatic_df = banatic_df.drop_duplicates(subset=["COM"], keep="first")
-        print(f"✓ {len(banatic_df)} unique SIREN mappings")
-        print(
-            f" Saving SIREN mapping to {mapping_file}... (we will reuse it in other scripts)"
-        )
-        banatic_df.to_csv(mapping_file, index=False, encoding="utf-8")
-        print("✓ Mapping saved")
-        return banatic_df
-    else:
-        print(" 'Siren' column not found in Banatic data")
-        return None
+    banatic_df = read_banatic_siren(source, BANATIC_SIREN_YEAR)
+    print(f"✓ {len(banatic_df)} unique SIREN mappings")
+    print(
+        f" Saving SIREN mapping to {mapping_file}... (we will reuse it in other scripts)"
+    )
+    banatic_df.to_csv(mapping_file, index=False, encoding="utf-8")
+    print("✓ Mapping saved")
+    return banatic_df
 
 
 def download_banatic_interco():
@@ -904,8 +904,9 @@ def prepare_aom_tables(
 
     print(f"\n📄 Lecture du fichier ODS : {source_path}")
     workbook = pd.ExcelFile(source_path, engine="odf")
-    aom_sheet = find_aom_sheet(workbook.sheet_names)
-    composition_sheet = find_composition_sheet(workbook.sheet_names)
+    sheet_names = [str(name) for name in workbook.sheet_names]
+    aom_sheet = find_aom_sheet(sheet_names)
+    composition_sheet = find_composition_sheet(sheet_names)
     print(f"  Onglet AOM : {aom_sheet}")
     print(f"  Onglet composition : {composition_sheet}")
 
