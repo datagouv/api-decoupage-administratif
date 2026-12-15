@@ -35,12 +35,16 @@ AOM_SOURCE_URL = (
     "https://www.data.gouv.fr/api/1/datasets/r/73d0cdbb-cd5e-48df-8159-386a93d1ceae"
 )
 
+# Code officiel géographique, « Millésime 2026 : Liste des départements au
+# 01/01/2026 » (v_departement_2026.csv)
 DEPARTEMENTS_URL = (
-    "https://www.data.gouv.fr/api/1/datasets/r/54a8263d-6e2d-48d5-b214-aa17cc13f7a0"
+    "https://www.data.gouv.fr/api/1/datasets/r/e5f32177-5841-4a46-9c17-f8ff94bd38fc"
 )
 
+# Code officiel géographique, « Millésime 2026 : Liste des régions au
+# 01/01/2026 » (v_region_2026.csv)
 REGIONS_URL = (
-    "https://www.data.gouv.fr/api/1/datasets/r/2486b351-5d85-4e1a-8d12-5df082c75104"
+    "https://www.data.gouv.fr/api/1/datasets/r/f7057d4e-0078-45de-95b7-2a0ce6594807"
 )
 
 ADMIN_EXPRESS_URL = "https://data.geopf.fr/telechargement/download/ADMIN-EXPRESS/ADMIN-EXPRESS_4-0__GPKG_WGS84G_FRA_2026-01-19/ADMIN-EXPRESS_4-0__GPKG_WGS84G_FRA_2026-01-19.7z"
