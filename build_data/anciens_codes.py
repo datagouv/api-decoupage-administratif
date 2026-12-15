@@ -2,13 +2,13 @@ import json
 from collections import defaultdict
 
 import pandas as pd
-from download_urls import COG_URL, MOUVEMENTS_URL
+from raw_sources import raw_path
 
 
 def compute_anciens_codes_communes():
-    # Load datasets
-    communes = pd.read_csv(COG_URL, dtype=str)
-    mouvements = pd.read_csv(MOUVEMENTS_URL, dtype=str)
+    # Load datasets (original COG files in raw/, see raw_sources.py)
+    communes = pd.read_csv(raw_path("cog_communes"), dtype=str)
+    mouvements = pd.read_csv(raw_path("cog_mouvements"), dtype=str)
 
     # Current communes (COM and ARM)
     communes_actuelles = set(

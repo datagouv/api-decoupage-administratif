@@ -29,28 +29,31 @@ source venv/bin/activate
 # 1. Installer les dépendances
 uv pip install --require-hashes -r requirements.txt
 
-# 2. Télécharger les données administratives (COG, Banatic, AOM, intercos…)
+# 2. Télécharger dans raw/ les fichiers originaux de toutes les sources (seul accès réseau)
+python3 build_data/0_download_raw.py
+
+# 3. Préparer les données administratives (COG, Banatic, AOM, intercos…) depuis raw/
 python3 build_data/1_download_decoupage_administratif_data.py
 
-# 3. Télécharger les géométries IGN et OSM pour les COM (collectivités d'Outre Mer)
+# 4. Extraire les géométries IGN et OSM pour les COM (collectivités d'Outre Mer)
 python3 build_data/2_download_geometries_ign.py
 
-# 4. Convertir depuis les GPKG en GeoJSON depuis Admin Express (commune, arrondissement_municipal, commune_associee_ou_deleguee, collectivite_territoriale")
+# 5. Convertir depuis les GPKG en GeoJSON depuis Admin Express (commune, arrondissement_municipal, commune_associee_ou_deleguee, collectivite_territoriale")
 python3 build_data/3_convert_admin_express_into_geojson.py
 
-# 5. Assemble communes from sources AdminExpress and OSM, generate data for mairies
+# 6. Assemble communes from sources AdminExpress and OSM, generate data for mairies
 python3 build_data/4_assemble_communes_and_mairies_from_source.py
 
-# 6. Simplifier les GeoJSON des communes, des arrondissements municpaux et des communes déléguées et associées, (5m, 10m, 100m, 1000m)
+# 7. Simplifier les GeoJSON des communes, des arrondissements municpaux et des communes déléguées et associées, (5m, 10m, 100m, 1000m)
 python3 build_data/5_simplify_geojson.py
 
-# 7. Assembler les unités administratives supérieures depuis les données simplifiées des communes (régions, départements, intercommunalités, AOM)
+# 8. Assembler les unités administratives supérieures depuis les données simplifiées des communes (régions, départements, intercommunalités, AOM)
 python3 build_data/6_assemble_by_admin_units.py
 
-# 6. Charger dans SQLite
+# 9. Charger dans SQLite
 python3 build_data/7_load_into_spatialite.py
 
-# 7. Lancer l'API
+# 10. Lancer l'API
 uvicorn app.main:app --reload
 ```
 
@@ -60,6 +63,7 @@ L'API est accessible sur **http://localhost:8000**
 
 ```bash
 # Préparer les données (une fois, en local)
+python3 build_data/0_download_raw.py
 python3 build_data/1_download_decoupage_administratif_data.py
 python3 build_data/2_download_geometries_ign.py
 python3 build_data/3_convert_admin_express_into_geojson.py
@@ -141,7 +145,8 @@ apigeo2/
 │   ├── *.geojson                 # Géométries brutes
 │   ├── *_5m.geojson              # Géométries simplifiées (utilisées en base)
 │   └── apigeo.db                 # Base SQLite
-├── sources/                      # Shapefiles IGN
+├── raw/                          # Fichiers originaux des sources (0_download_raw.py, manifest.json)
+├── sources/                      # Géométries IGN et OSM extraites
 ├── 1_download_decoupage_administratif_data.py
 ├── 2_download_geometries_ign.py
 ├── 3_convert_shape_into_geojson.py
@@ -217,6 +222,7 @@ python3 build_data/7_load_into_spatialite.py
 
 ```bash
 python3 build_data/reset_database.py
+python3 build_data/0_download_raw.py
 python3 build_data/1_download_decoupage_administratif_data.py
 python3 build_data/2_download_geometries_ign.py
 python3 build_data/3_convert_admin_express_into_geojson.py

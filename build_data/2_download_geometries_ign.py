@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-Script pour télécharger et préparer les sources de données administratives.
+Extrait dans sources/ les géométries des archives ADMIN EXPRESS et OSM.
+
+Les archives sont lues dans raw/, et téléchargées seulement si elles y
+manquent (raw_sources.raw_path, 0_download_raw.py).
 """
 
 import shutil
@@ -9,73 +12,13 @@ import zipfile
 from pathlib import Path
 
 import py7zr
-import requests
-from download_urls import (
-    ADMIN_EXPRESS_URL,
-    OSM_COMMUNES_COM_COMMUNES_NOT_IN_ADMIN_EXPRESS_URL,
-)
+from raw_sources import raw_path
 
 # Configuration des sources : sources/ relatif au répertoire courant (racine
-# du dépôt), comme les scripts 3 et 4 qui les lisent.
+# du dépôt), comme les scripts 3 et 4 qui les lisent. Les archives
+# originales sont dans raw/ (raw_sources), sources/ ne garde que les
+# fichiers extraits.
 SOURCES_PATH = Path("sources")
-
-
-ADMIN_EXPRESS_FILE = ADMIN_EXPRESS_URL.split("/")[-1]
-
-OSM_COMMUNES_COM_COMMUNES_NOT_IN_ADMIN_EXPRESS_FILE = (
-    OSM_COMMUNES_COM_COMMUNES_NOT_IN_ADMIN_EXPRESS_URL.split("/")[-1]
-)
-
-
-def get_source_file_path(file_name: str) -> Path:
-    """Retourne le chemin complet d'un fichier source."""
-    return SOURCES_PATH / file_name
-
-
-def download_source_file(url: str, file_name: str) -> None:
-    """
-    Télécharge un fichier source si celui-ci n'existe pas déjà.
-
-    Args:
-        url: URL complète du fichier à télécharger
-        file_name: Nom du fichier de destination
-    """
-    file_path = get_source_file_path(file_name)
-
-    if file_path.exists():
-        print(f"{file_name} already exists. Skip download.")
-        return
-
-    print(f"Downloading {file_name}…")
-
-    try:
-        response = requests.get(url, stream=True, timeout=300)
-        response.raise_for_status()
-
-        # Téléchargement avec barre de progression
-        total_size = int(response.headers.get("content-length", 0))
-
-        with open(file_path, "wb") as f:
-            if total_size == 0:
-                f.write(response.content)
-            else:
-                downloaded = 0
-                chunk_size = 8192
-                for chunk in response.iter_content(chunk_size=chunk_size):
-                    if chunk:
-                        f.write(chunk)
-                        downloaded += len(chunk)
-                        percent = (downloaded * 100) // total_size
-                        print(f"\rProgress: {percent}%", end="", flush=True)
-                print()  # Nouvelle ligne après la progression
-
-        print(f"✓ {file_name} downloaded successfully")
-
-    except requests.exceptions.RequestException as e:
-        print(f"✗ Error downloading {file_name}: {e}")
-        if file_path.exists():
-            file_path.unlink()
-        raise
 
 
 def decompress_admin_express_files() -> None:
@@ -91,7 +34,7 @@ def decompress_admin_express_files() -> None:
 
     print("Decompressing ADMIN EXPRESS archive…")
 
-    archive_path = get_source_file_path(ADMIN_EXPRESS_FILE)
+    archive_path = raw_path("admin_express")
 
     try:
         with py7zr.SevenZipFile(archive_path, mode="r") as archive:
@@ -140,9 +83,7 @@ def decompress_osm_communes_com_without_admin_express_files() -> None:
 
     print("Decompressing OSM osm-communes-com-without-admin-express archive…")
 
-    archive_path = get_source_file_path(
-        OSM_COMMUNES_COM_COMMUNES_NOT_IN_ADMIN_EXPRESS_FILE
-    )
+    archive_path = raw_path("osm_communes_com")
 
     try:
         with zipfile.ZipFile(archive_path, "r") as zip_file:
@@ -194,15 +135,8 @@ def main() -> int:
         SOURCES_PATH.mkdir(parents=True, exist_ok=True)
         print(f"Using sources directory: {SOURCES_PATH}")
 
-        # Télécharger et décompresser ADMIN EXPRESS
-        download_source_file(ADMIN_EXPRESS_URL, ADMIN_EXPRESS_FILE)
+        # Décompresser ADMIN EXPRESS et OSM communes-com (archives de raw/)
         decompress_admin_express_files()
-
-        # Télécharger et décompresser OSM communes-com
-        download_source_file(
-            OSM_COMMUNES_COM_COMMUNES_NOT_IN_ADMIN_EXPRESS_URL,
-            OSM_COMMUNES_COM_COMMUNES_NOT_IN_ADMIN_EXPRESS_FILE,
-        )
         decompress_osm_communes_com_without_admin_express_files()
 
         print("\n✓ All sources prepared successfully!")

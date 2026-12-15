@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-Télécharge et prépare les données de découpage administratif et assimilées.
+Prépare les données de découpage administratif et assimilées.
+
+Les fichiers originaux sont lus dans raw/ (raw_sources.raw_path), et
+téléchargés dans raw/ seulement s'ils y manquent (voir 0_download_raw.py).
 
 Sources :
 - COG (communes, arrondissements, communes déléguées/associées, départements, régions)
@@ -22,21 +25,9 @@ from __future__ import annotations
 import json
 import os
 import re
-from io import BytesIO, StringIO
 
 import pandas as pd
-import requests
-from download_urls import (
-    AOM_SOURCE_URL,
-    BANATIC_INTERCO_URL,
-    BANATIC_SIREN_URL,
-    COG_URL,
-    DEPARTEMENTS_URL,
-    INTERCO_LIST_URL,
-    INTERCO_MEMBERS_URL,
-    LAPOSTE_URL,
-    REGIONS_URL,
-)
+from raw_sources import raw_path
 
 # Directories
 DATA_DIR = "data"
@@ -45,31 +36,20 @@ MISSING_CODES_FILE = os.path.join(ASSETS_DIR, "codes-postaux-missing.json")
 
 # INTERCO files
 INTERCO_FILE = os.path.join(DATA_DIR, "intercos.csv")
-INTERCO_MEMBERS_XLSX = os.path.join(DATA_DIR, "intercos_membres.xlsx")
 INTERCO_MEMBERS_FILE = os.path.join(DATA_DIR, "interco_members.csv")
 
-# AOM files (URL à mettre à jour chaque année lors de la publication RT)
-AOM_SOURCE_FILE = os.path.join(DATA_DIR, "base-rt-aom.ods")
+# AOM files (URL à mettre à jour chaque année lors de la publication RT,
+# AOM_SOURCE_URL dans download_urls.py ; l'original est raw/aom_base_rt.ods)
 AOM_FILE = os.path.join(DATA_DIR, "aom.csv")
 AOM_COMMUNE_FILE = os.path.join(DATA_DIR, "aom_commune.csv")
 
 
 def download_communes_siren():
-    """Download Banatic dataset data with mapping between siren and cog commune"""
+    """Read the Banatic mapping between siren and cog commune (raw/)"""
 
     mapping_file = os.path.join(DATA_DIR, "siren_insee_mapping.csv")
-    if os.path.exists(mapping_file):
-        print(f"\n✓ SIREN mapping file already exists, loading : {mapping_file}")
-        banatic_df = pd.read_csv(mapping_file, encoding="utf-8", dtype=str)
-        print(f"✓ Loaded {len(banatic_df)} SIREN mappings from cache")
-        return banatic_df
-
-    print("\n📥 Downloading Banatic SIREN data...")
-
-    response = requests.get(BANATIC_SIREN_URL)
-    response.raise_for_status()
-
-    print("✓ Download complete. Loading Banatic data...")
+    source = raw_path("banatic_siren")
+    print(f"\n📥 Loading Banatic SIREN data from {source}...")
 
     encodings = ["utf-8", "latin1", "cp1252", "iso-8859-1"]
     banatic_df = None
@@ -77,7 +57,7 @@ def download_communes_siren():
     for encoding in encodings:
         try:
             banatic_df = pd.read_csv(
-                BytesIO(response.content),
+                source,
                 encoding=encoding,
                 dtype=str,
                 sep=";",  # Banatic uses semicolon separator
@@ -113,22 +93,16 @@ def download_communes_siren():
 
 
 def download_banatic_interco():
-    """Download Banatic dataset intercommunalité data"""
-    print("\n  Downloading Banatic intercommunalité data...")
-
-    response = requests.get(BANATIC_INTERCO_URL)
-    response.raise_for_status()
-
-    print("✓ Download complete. Loading Banatic intercommunalité data...")
+    """Read Banatic intercommunalité data (raw/)"""
+    source = raw_path("banatic_perimetre_epci")
+    print(f"\n  Loading Banatic intercommunalité data from {source}...")
 
     encodings = ["utf-8", "latin1", "cp1252", "iso-8859-1"]
     interco_df = None
 
     for encoding in encodings:
         try:
-            interco_df = pd.read_csv(
-                BytesIO(response.content), encoding=encoding, dtype=str, sep=";"
-            )
+            interco_df = pd.read_csv(source, encoding=encoding, dtype=str, sep=";")
             print(f"✓ Successfully loaded with encoding: {encoding}")
             break
         except Exception:
@@ -169,20 +143,19 @@ def download_banatic_interco():
 
 
 def download_codes_postaux():
-    """Download and process postal codes from La Poste"""
-    print("\n📥 Downloading postal codes from La Poste...")
+    """Read and process postal codes from La Poste (raw/)"""
+    print("\n📥 Loading postal codes from La Poste...")
 
     try:
-        response = requests.get(LAPOSTE_URL, timeout=30)
-        response.raise_for_status()
-        print("✓ Download complete. Loading postal codes...")
+        source = raw_path("laposte_codes_postaux")
     except Exception as e:
-        print(f"❌ Error downloading postal codes: {e}")
+        print(f"❌ Error getting postal codes: {e}")
         return None
 
     try:
-        # La Poste uses semicolon as separator
-        df = pd.read_csv(StringIO(response.text), sep=";", dtype=str)
+        # La Poste uses semicolon as separator. The file is latin-1, although
+        # the server announces utf-8; the columns kept here are ASCII digits.
+        df = pd.read_csv(source, sep=";", dtype=str, encoding="latin-1")
         print(f"✓ Loaded {len(df)} rows")
 
         # Rename columns to expected format
@@ -257,7 +230,7 @@ def download_codes_postaux():
 
 
 def download_and_filter_communes():
-    """Download COG data, enrich with SIREN, filter and save to CSV"""
+    """Read COG data (raw/), enrich with SIREN, filter and save to CSV"""
 
     print("=" * 60)
     print("DOWNLOADING AND ENRICHING COG DATA")
@@ -266,13 +239,9 @@ def download_and_filter_communes():
     # Create data directory if it doesn't exist
     os.makedirs(DATA_DIR, exist_ok=True)
 
-    # Download COG data
-    print("\n📥 Downloading COG data from data.gouv.fr...")
-    response = requests.get(COG_URL)
-    response.raise_for_status()
-
-    print("✓ Download complete. Loading COG data into pandas...")
-    df = pd.read_csv(BytesIO(response.content), encoding="utf-8", dtype=str)
+    source = raw_path("cog_communes")
+    print(f"\n📥 Loading COG data from {source}...")
+    df = pd.read_csv(source, encoding="utf-8", dtype=str)
 
     print(f"✓ Total rows loaded: {len(df)}")
     print(f"  Columns: {', '.join(df.columns)}")
@@ -465,7 +434,7 @@ def download_and_filter_communes():
 
 
 def download_departements():
-    """Download departements data from COG"""
+    """Read departements data from COG (raw/)"""
 
     print("\n" + "=" * 80)
     print("DOWNLOADING DEPARTEMENTS DATA FROM COG")
@@ -473,18 +442,16 @@ def download_departements():
 
     OUTPUT_FILE = os.path.join(DATA_DIR, "departements.csv")
 
-    print("\n📥 Downloading departements from COG...")
+    print("\n📥 Loading departements from COG...")
     try:
-        response = requests.get(DEPARTEMENTS_URL, timeout=30)
-        response.raise_for_status()
-        print("✓ Download complete")
+        source = raw_path("cog_departements")
     except Exception as e:
-        print(f"❌ Error downloading file: {e}")
+        print(f"❌ Error getting file: {e}")
         return None
 
     print("\n🔧 Parsing departements data...")
     try:
-        df = pd.read_csv(BytesIO(response.content), encoding="utf-8", dtype=str)
+        df = pd.read_csv(source, encoding="utf-8", dtype=str)
         print(f"✓ Loaded {len(df)} departements")
     except Exception as e:
         print(f"❌ Error parsing CSV: {e}")
@@ -503,7 +470,7 @@ def download_departements():
 
 
 def download_regions():
-    """Download regions data from COG"""
+    """Read regions data from COG (raw/)"""
 
     print("\n" + "=" * 80)
     print("DOWNLOADING REGIONS DATA FROM COG")
@@ -511,18 +478,16 @@ def download_regions():
 
     OUTPUT_FILE = os.path.join(DATA_DIR, "regions.csv")
 
-    print("\n📥 Downloading regions from COG...")
+    print("\n📥 Loading regions from COG...")
     try:
-        response = requests.get(REGIONS_URL, timeout=30)
-        response.raise_for_status()
-        print("✓ Download complete")
+        source = raw_path("cog_regions")
     except Exception as e:
-        print(f"❌ Error downloading file: {e}")
+        print(f"❌ Error getting file: {e}")
         return None
 
     print("\n🔧 Parsing regions data...")
     try:
-        df = pd.read_csv(BytesIO(response.content), encoding="utf-8", dtype=str)
+        df = pd.read_csv(source, encoding="utf-8", dtype=str)
         print(f"✓ Loaded {len(df)} regions")
     except Exception as e:
         print(f"❌ Error parsing CSV: {e}")
@@ -541,7 +506,7 @@ def download_regions():
 
 
 def download_interco_list():
-    """Download intercommunalité list from Banatic (or load from cache)"""
+    """Read the intercommunalité list from Banatic (raw/)"""
 
     print("\n" + "=" * 80)
     print("LOADING INTERCOMMUNALITÉ LIST FROM BANATIC")
@@ -549,25 +514,11 @@ def download_interco_list():
 
     os.makedirs(DATA_DIR, exist_ok=True)
 
-    # Check if file already exists
-    if os.path.exists(INTERCO_FILE):
-        print(f"\n✓ File already exists: {INTERCO_FILE}")
-        print("  Loading from cache (no download needed)...")
-        try:
-            df = pd.read_csv(INTERCO_FILE, encoding="utf-8", dtype=str)
-            print(f"✓ Loaded {len(df)} intercommunalité from cache")
-            return df
-        except Exception as e:
-            print(f"⚠️  Error reading cached file: {e}")
-            print("  Will download fresh data...")
-
-    print("\n📥 Downloading intercommunalité list from Banatic...")
+    print("\n📥 Loading intercommunalité list from Banatic...")
     try:
-        response = requests.get(INTERCO_LIST_URL, timeout=60)
-        response.raise_for_status()
-        print("✓ Download complete")
+        source = raw_path("banatic_groupements")
     except Exception as e:
-        print(f"❌ Error downloading file: {e}")
+        print(f"❌ Error getting file: {e}")
         return None
 
     print("\n🔧 Parsing intercommunalité data...")
@@ -579,7 +530,7 @@ def download_interco_list():
     for encoding in encodings:
         try:
             df = pd.read_csv(
-                BytesIO(response.content),
+                source,
                 encoding=encoding,
                 dtype=str,
                 sep=";",
@@ -613,7 +564,7 @@ def download_interco_list():
     df.to_csv(INTERCO_FILE, index=False, encoding="utf-8")
     print(f"✓ Saved {len(df)} intercommunalité")
 
-    print("\n✅ INTERCOMMUNALITÉ LIST DOWNLOADED SUCCESSFULLY!")
+    print("\n✅ INTERCOMMUNALITÉ LIST LOADED SUCCESSFULLY!")
 
     # Show some examples
     print("\nExamples of intercommunalité:")
@@ -628,46 +579,21 @@ def download_interco_list():
 
 
 def download_interco_members():
-    """Download intercommunalité members list from Banatic (Excel file, or load from cache)"""
+    """Read the intercommunalité members list from Banatic (Excel file in raw/)"""
 
     print("\n" + "=" * 80)
     print("LOADING INTERCOMMUNALITÉ MEMBERS FROM BANATIC")
     print("=" * 80)
 
-    # Check if CSV version exists (faster to load)
-    if os.path.exists(INTERCO_MEMBERS_FILE):
-        print(f"\n✓ CSV file already exists: {INTERCO_MEMBERS_FILE}")
-        print("  Loading from cache (no download needed)...")
-        try:
-            df = pd.read_csv(INTERCO_MEMBERS_FILE, encoding="utf-8", dtype=str)
-            print(f"✓ Loaded {len(df)} membership records from cache")
-            return df
-        except Exception as e:
-            print(f"⚠️  Error reading cached file: {e}")
-            print("  Will download fresh data...")
-
-    # Check if Excel file already exists
-    if not os.path.exists(INTERCO_MEMBERS_XLSX):
-        print(
-            "\n📥 Downloading intercommunalité members (Excel file, may take a while)..."
-        )
-        try:
-            response = requests.get(INTERCO_MEMBERS_URL, timeout=120)
-            response.raise_for_status()
-            print("✓ Download complete")
-
-            # Save the Excel file
-            print(f"\n💾 Saving Excel file to {INTERCO_MEMBERS_XLSX}...")
-            with open(INTERCO_MEMBERS_XLSX, "wb") as f:
-                f.write(response.content)
-            print("✓ Excel file saved")
-        except Exception as e:
-            print(f"❌ Error downloading file: {e}")
-            return None
+    try:
+        source = raw_path("banatic_membres")
+    except Exception as e:
+        print(f"❌ Error getting file: {e}")
+        return None
 
     print("\n🔧 Parsing Excel file (this may take a few moments)...")
     try:
-        df = pd.read_excel(INTERCO_MEMBERS_XLSX, dtype=str)
+        df = pd.read_excel(source, dtype=str)
         print(f"✓ Loaded {len(df)} membership records")
 
         # Rename columns to lowercase and clean
@@ -681,8 +607,8 @@ def download_interco_members():
             .str.decode("utf-8")
         )
 
-        # Save to CSV for faster future access
-        print("  Saving CSV version for faster access...")
+        # Save to CSV (read by 7_load_into_spatialite.py)
+        print(f"  Saving CSV version to {INTERCO_MEMBERS_FILE}...")
         df.to_csv(INTERCO_MEMBERS_FILE, index=False, encoding="utf-8")
 
         return df
@@ -961,32 +887,18 @@ def find_commune_siren_column(columns: list[str]) -> str:
 
 
 def download_aom_source(force: bool = False) -> str:
-    """Télécharge le fichier ODS source (ou réutilise le cache local)."""
-    os.makedirs(DATA_DIR, exist_ok=True)
-
-    if os.path.exists(AOM_SOURCE_FILE) and not force:
-        size_mb = os.path.getsize(AOM_SOURCE_FILE) / (1024 * 1024)
-        print(f"✓ Fichier AOM déjà présent : {AOM_SOURCE_FILE} ({size_mb:.2f} MB)")
-        return AOM_SOURCE_FILE
-
-    print("📥 Téléchargement AOM depuis data.gouv.fr...")
-    print(f"   {AOM_SOURCE_URL}")
-    response = requests.get(AOM_SOURCE_URL, timeout=180)
-    response.raise_for_status()
-
-    with open(AOM_SOURCE_FILE, "wb") as handle:
-        handle.write(response.content)
-
-    size_mb = os.path.getsize(AOM_SOURCE_FILE) / (1024 * 1024)
-    print(f"✓ Fichier source enregistré : {AOM_SOURCE_FILE} ({size_mb:.2f} MB)")
-    return AOM_SOURCE_FILE
+    """Chemin du fichier ODS source dans raw/ (retéléchargé si force)."""
+    source = raw_path("aom", refresh=force)
+    size_mb = os.path.getsize(source) / (1024 * 1024)
+    print(f"✓ Fichier AOM : {source} ({size_mb:.2f} MB)")
+    return str(source)
 
 
 def prepare_aom_tables(
     source_path: str | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Extrait les tables aom et aom_commune depuis le fichier ODS."""
-    source_path = source_path or AOM_SOURCE_FILE
+    source_path = source_path or str(raw_path("aom"))
     if not os.path.exists(source_path):
         raise FileNotFoundError(f"Fichier source introuvable : {source_path}")
 
@@ -1099,7 +1011,7 @@ def save_aom_tables(
 def download_and_prepare_aom(
     force_download: bool = False,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Télécharge la source et produit les fichiers plats AOM."""
+    """Lit la source (raw/) et produit les fichiers plats AOM."""
     print("=" * 80)
     print("PRÉPARATION DES DONNÉES AOM")
     print("=" * 80)
@@ -1110,7 +1022,7 @@ def download_and_prepare_aom(
 
 
 def download_decoupage_administratif_data(force_aom_download: bool = False):
-    """Exécute l'ensemble des téléchargements et préparations."""
+    """Exécute l'ensemble des lectures (raw/) et préparations."""
     download_and_filter_communes()
     download_departements()
     download_regions()
@@ -1126,9 +1038,9 @@ if __name__ == "__main__":
     download_decoupage_administratif_data()
 
     print("\n" + "=" * 80)
-    print("✅ ALL DOWNLOADS COMPLETE!")
+    print("✅ ALL DATA PREPARED!")
     print("=" * 80)
-    print("\nData downloaded:")
+    print("\nData prepared:")
     print(
         "  ✓ Communes, arrondissements, communes déléguées (SIREN, intercommunalités, codes postaux)"
     )

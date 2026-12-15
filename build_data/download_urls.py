@@ -1,4 +1,4 @@
-# URLs
+# URLs des sources et nom de leur copie dans raw/ (voir raw_sources.py).
 # 2026 link
 COG_URL = (
     "https://www.data.gouv.fr/api/1/datasets/r/c5800591-813b-4ce2-9a3f-739a9c5d9558"
@@ -25,7 +25,15 @@ INTERCO_LIST_URL = (
 # Problème = export à date donc pas moyen par défaut d'être consistant...
 INTERCO_MEMBERS_URL = "https://www.banatic.interieur.gouv.fr/consultation/api/export/pregenere/telecharger/France"
 
-AOM_SOURCE_URL = "https://static.data.gouv.fr/resources/liste-et-composition-des-autorites-organisatrices-de-la-mobilite-aom/20260716-092939/base-rt-2026.ods"
+# Ressource « Liste et composition des AOM au 1/1/26 (tableur) » du jeu
+# liste-et-composition-des-autorites-organisatrices-de-la-mobilite-aom : le
+# lien par identifiant suit les nouvelles versions du fichier (base-rt-2026.ods
+# a été remplacé par base-rt-2026-v2.ods le 2026-12-14, et son URL
+# static.data.gouv.fr ne répond plus). À changer chaque année (nouvelle
+# ressource pour le 1/1 suivant).
+AOM_SOURCE_URL = (
+    "https://www.data.gouv.fr/api/1/datasets/r/73d0cdbb-cd5e-48df-8159-386a93d1ceae"
+)
 
 DEPARTEMENTS_URL = (
     "https://www.data.gouv.fr/api/1/datasets/r/54a8263d-6e2d-48d5-b214-aa17cc13f7a0"
@@ -37,3 +45,60 @@ REGIONS_URL = (
 
 ADMIN_EXPRESS_URL = "https://data.geopf.fr/telechargement/download/ADMIN-EXPRESS/ADMIN-EXPRESS_4-0__GPKG_WGS84G_FRA_2026-01-19/ADMIN-EXPRESS_4-0__GPKG_WGS84G_FRA_2026-01-19.7z"
 OSM_COMMUNES_COM_COMMUNES_NOT_IN_ADMIN_EXPRESS_URL = "https://contours-administratifs.s3.rbx.io.cloud.ovh.net/2026/shp/osm-communes-com-without-admin-express.zip"
+
+# Nœud OpenStreetMap (XML de l'API 0.6) des communes « mortes pour la France ».
+OSM_NODE_URL = "https://www.openstreetmap.org/api/0.6/node/{osm_id}"
+
+# Communes « mortes pour la France » : (code INSEE, nom, nœud OSM du mémorial).
+COMMUNES_MORTES = [
+    ("55039", "Beaumont-en-Verdunois", 4735299808),
+    ("55050", "Bezonvaux", 1300835620),
+    ("55139", "Cumières-le-Mort-Homme", 1708015706),
+    ("55189", "Fleury-devant-Douaumont", 915457748),
+    ("55239", "Haumont-près-Samogneux", 1300745684),
+    ("55307", "Louvemont-Côte-du-Poivre", 1300745706),
+]
+
+# Sources, par nom : (URL, fichier dans raw/, ancien emplacement éventuel).
+# Le fichier dans raw/ est l'original tel que téléchargé. L'ancien
+# emplacement est celui où les versions précédentes du build gardaient ce
+# fichier : quand il y est encore, raw_sources propose de le déplacer au
+# lieu de le télécharger de nouveau.
+SOURCES = {
+    "cog_communes": (COG_URL, "cog_communes.csv", None),
+    "cog_mouvements": (MOUVEMENTS_URL, "cog_mouvements.csv", None),
+    "cog_departements": (DEPARTEMENTS_URL, "cog_departements.csv", None),
+    "cog_regions": (REGIONS_URL, "cog_regions.csv", None),
+    "banatic_siren": (BANATIC_SIREN_URL, "banatic_siren_communes.csv", None),
+    "banatic_perimetre_epci": (
+        BANATIC_INTERCO_URL,
+        "banatic_perimetre_epci_fp.csv",
+        None,
+    ),
+    "banatic_groupements": (INTERCO_LIST_URL, "banatic_groupements.csv", None),
+    "banatic_membres": (
+        INTERCO_MEMBERS_URL,
+        "banatic_membres.xlsx",
+        "data/intercos_membres.xlsx",
+    ),
+    "laposte_codes_postaux": (LAPOSTE_URL, "laposte_hexasmal.csv", None),
+    "aom": (AOM_SOURCE_URL, "aom_base_rt.ods", "data/base-rt-aom.ods"),
+    "admin_express": (
+        ADMIN_EXPRESS_URL,
+        ADMIN_EXPRESS_URL.split("/")[-1],
+        "sources/" + ADMIN_EXPRESS_URL.split("/")[-1],
+    ),
+    "osm_communes_com": (
+        OSM_COMMUNES_COM_COMMUNES_NOT_IN_ADMIN_EXPRESS_URL,
+        OSM_COMMUNES_COM_COMMUNES_NOT_IN_ADMIN_EXPRESS_URL.split("/")[-1],
+        "sources/" + OSM_COMMUNES_COM_COMMUNES_NOT_IN_ADMIN_EXPRESS_URL.split("/")[-1],
+    ),
+    **{
+        f"osm_node_{osm_id}": (
+            OSM_NODE_URL.format(osm_id=osm_id),
+            f"osm_node_{osm_id}.xml",
+            None,
+        )
+        for _, _, osm_id in COMMUNES_MORTES
+    },
+}

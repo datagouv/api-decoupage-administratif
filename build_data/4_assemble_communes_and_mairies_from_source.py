@@ -12,8 +12,9 @@ from pathlib import Path
 import geopandas as gpd
 import numpy as np
 import pandas as pd
-import requests
+from download_urls import COMMUNES_MORTES
 from lxml import etree
+from raw_sources import raw_path
 
 # Paths
 DATA_DIR = "data"
@@ -24,14 +25,6 @@ COMMUNES_NOT_IN_ADMIN_EXPRESS = "osm-communes-com-without-admin-express.shp"
 
 INFOS_FOR_REGIONS_DEPTS_COM = "assets/collectivites-outremer.csv"
 
-COMMUNES_MORTES = [
-    ("55039", "Beaumont-en-Verdunois", 4735299808),
-    ("55050", "Bezonvaux", 1300835620),
-    ("55139", "Cumières-le-Mort-Homme", 1708015706),
-    ("55189", "Fleury-devant-Douaumont", 915457748),
-    ("55239", "Haumont-près-Samogneux", 1300745684),
-    ("55307", "Louvemont-Côte-du-Poivre", 1300745706),
-]
 
 CHEF_LIEUX = {
     "chef_lieu_de_collectivite_territoriale": """
@@ -292,24 +285,20 @@ def merge_communes():
 
 
 def query_openstreetmap_node(node_osm_id):
-    r = requests.get(f"https://www.openstreetmap.org/api/0.6/node/{node_osm_id}")
-    r.raise_for_status()
-    return r.text
+    """XML of the OSM node, as answered by the API (raw/osm_node_<id>.xml)."""
+    return raw_path(f"osm_node_{node_osm_id}").read_bytes()
 
 
 def build_communes_mortes():
     features = []
 
     for insee, nom, osm_id in COMMUNES_MORTES:
-        cache = Path(SOURCE_DIR) / f"communes_mortes_{insee}_pour_la_france.geojson"
-        if cache.exists():
-            feature = json.loads(cache.read_text())
-        else:
-            root = etree.fromstring(query_openstreetmap_node(osm_id).encode())
-            node = root.find("node")
-            lon, lat = float(node.attrib["lon"]), float(node.attrib["lat"])
+        root = etree.fromstring(query_openstreetmap_node(osm_id))
+        node = root.find("node")
+        lon, lat = float(node.attrib["lon"]), float(node.attrib["lat"])
 
-            feature = {
+        features.append(
+            {
                 "type": "Feature",
                 "properties": {
                     "code_insee": insee,
@@ -321,10 +310,7 @@ def build_communes_mortes():
                     "coordinates": [lon, lat],
                 },
             }
-
-            cache.write_text(json.dumps(feature))
-
-        features.append(feature)
+        )
 
     return {
         "type": "FeatureCollection",
@@ -351,14 +337,11 @@ def process_mairies():
     )
     gdf_osm.geometry = gdf_osm.geometry.representative_point()
 
-    cache = Path(SOURCE_DIR) / "communes_mortes_pour_la_france.osm"
-    if cache.exists():
-        memorials = json.loads(cache.read_text())
-    else:
-        memorials = build_communes_mortes()
-        cache.write_text(json.dumps(memorials))
+    # Rebuilt from raw/ at each run (GeoJSON, despite the .osm name).
+    memorials_path = Path(SOURCE_DIR) / "communes_mortes_pour_la_france.osm"
+    memorials_path.write_text(json.dumps(build_communes_mortes()))
 
-    gdf_mortes_pour_la_france = gpd.read_file(cache)
+    gdf_mortes_pour_la_france = gpd.read_file(memorials_path)
 
     result = {
         "type": "FeatureCollection",

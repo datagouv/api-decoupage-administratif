@@ -14,6 +14,8 @@ ENV/
 
 data/
 sources/
+# Fichiers originaux des sources (build_data/raw_sources.py)
+raw/
 
 .vscode/
 .idea/
