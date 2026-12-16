@@ -74,6 +74,22 @@ with `RemoteDisconnected`.
 - **Each commit stands on its own:** it must pass the export check above by
   itself, and its message must not describe behaviour that only comes with a
   later commit.
+- **Each commit script must pass the pre-commit hooks**
+  (`.pre-commit-config.yaml`: ruff check and format, mypy…). A hook that
+  fails or reformats a file stops the commit. Before giving the script, run
+  it in a scratch clone with the hooks installed:
+
+  ```sh
+  repo=$PWD tmp=$(mktemp -d)
+  git clone -q . "$tmp"      # then copy the changed files and x.sh into "$tmp"
+  (cd "$tmp" && "$repo/venv/bin/python" -m pre_commit install \
+      && PATH="$repo/venv/bin:$PATH" sh x.sh)
+  ```
+
+  The clone needs a git identity (`GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`,
+  `GIT_COMMITTER_NAME`, `GIT_COMMITTER_EMAIL`) when the user has none set.
+  Why: a script checked only with the tests failed on `ruff format`, then
+  on `mypy`, when it was run.
 
 ## Data
 
