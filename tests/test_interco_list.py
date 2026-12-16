@@ -103,7 +103,7 @@ def test_reads_epci_with_intercos_columns(step1, epcisanscom):
         "nom_du_groupement": "CC Rives de l'Ain",
         "nature_juridique": "CC",
         "mode_de_financement": "FPU",
-        "population_totale": "15282",
+        "population_totale": "15017",  # pmun, not ptot (15282)
         "nombre_de_membres": "14",
         "dep_code": "01",
     }
@@ -125,7 +125,7 @@ def test_builds_dgcl_epci_and_other_groupements(step1, epcisanscom, members):
 
     rives = df.loc["200029999"]
     assert rives["nom_du_groupement"] == "CC Rives de l'Ain"  # DGCL name
-    assert rives["population_totale"] == "15282"  # DGCL
+    assert rives["population_totale"] == "15017"  # DGCL pmun
     assert rives["nombre_de_membres"] == "14"  # DGCL
     assert rives["date_de_creation"] == "25/11/2011"  # export
     assert rives["nom_president"] == "DUPUIS"  # export

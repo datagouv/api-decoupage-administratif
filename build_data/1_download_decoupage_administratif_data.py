@@ -524,13 +524,16 @@ GROUPEMENT_COLUMNS = [
 ]
 
 # Colonnes de la liste DGCL ; les autres colonnes des EPCI viennent de
-# l'export BANATIC (même SIREN).
+# l'export BANATIC (même SIREN). Population des EPCI : population municipale
+# (pmun), comme leurs communes et l'API historique (populationMunicipale de
+# @etalab/decoupage-administratif), pas la population totale (ptot) ; la
+# colonne garde le nom population_totale de l'export BANATIC.
 DGCL_EPCI_COLUMNS = {
     "siren_epci": "nn_siren",
     "nom_complet": "nom_du_groupement",
     "nj_epci{year}": "nature_juridique",
     "fisc_epci{year}": "mode_de_financement",
-    "ptot_epci_{year}": "population_totale",
+    "pmun_epci_{year}": "population_totale",
     "nb_com_{year}": "nombre_de_membres",
     "dep_epci": "dep_code",
 }
