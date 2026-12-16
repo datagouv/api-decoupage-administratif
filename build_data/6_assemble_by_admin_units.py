@@ -51,33 +51,46 @@ def union_communes(geometries, label):
     return shapely.unary_union(geometries)
 
 
-def generate_departements_geojson(communes_file_name, tolerance_label):
-    """Generate GeoJSON for départements by merging commune geometries"""
+def load_communes(tolerance_label):
+    """communes_<level>.geojson.gz, read once per level for all its unions, and
+    its code INSEE -> geometry index. None when the file is missing."""
+    communes_path = os.path.join(DATA_DIR, f"communes_{tolerance_label}.geojson.gz")
+    if not os.path.exists(communes_path):
+        print(
+            f"⚠️  {communes_path} not found. Run 5_simplify_geojson.py first"
+            " (with --all-levels for the levels other than 5m)."
+        )
+        return None
+
+    print(f"\n📂 Loading {communes_path}...")
+    gdf_communes = gpd.read_file(f"/vsigzip/{communes_path}")
+    print(f"✓ Loaded {len(gdf_communes)} communes")
+
+    print("🔄 Creating commune code → geometry mapping...")
+    commune_geoms = {
+        code: geom
+        for code, geom in zip(gdf_communes["code_insee"], gdf_communes.geometry)
+        if code
+    }
+    print(f"✓ {len(commune_geoms)} communes indexed")
+    return gdf_communes, commune_geoms
+
+
+def generate_departements_geojson(gdf_communes, tolerance_label):
+    """Generate GeoJSON for départements by merging commune geometries
+    (gdf_communes: communes of the level, from load_communes)"""
     print("\n" + "=" * 60)
     print(f"GENERATING DÉPARTEMENTS GEOJSON FOR TOLERANCE LABEL {tolerance_label}")
     print("=" * 60)
 
-    communes_path = os.path.join(DATA_DIR, communes_file_name)
     departements_csv = os.path.join(DATA_DIR, "departements.csv")
     output_path = os.path.join(DATA_DIR, f"departements_{tolerance_label}.geojson.gz")
-
-    if not os.path.exists(communes_path):
-        print(
-            f"⚠️  {communes_path} not found. Run this script without --aggregate first."
-        )
-        return False
 
     if not os.path.exists(departements_csv):
         print(
             f"⚠️  {departements_csv} not found. Run 1_download_decoupage_administratif_data.py first."
         )
         return False
-
-    print("\n📂 Loading communes GeoJSON...")
-    if communes_path.endswith(communes_path):
-        communes_path = f"/vsigzip/{communes_path}"
-    gdf_communes = gpd.read_file(communes_path)
-    print(f"✓ Loaded {len(gdf_communes)} communes")
 
     print("\n📂 Loading départements metadata...")
     df_dep = pd.read_csv(departements_csv, dtype=str)
@@ -133,33 +146,21 @@ def generate_departements_geojson(communes_file_name, tolerance_label):
     return True
 
 
-def generate_regions_geojson(communes_file_name, tolerance_label):
-    """Generate GeoJSON for régions by merging commune geometries"""
+def generate_regions_geojson(gdf_communes, tolerance_label):
+    """Generate GeoJSON for régions by merging commune geometries
+    (gdf_communes: communes of the level, from load_communes)"""
     print("\n" + "=" * 60)
     print(f"GENERATING RÉGIONS GEOJSON FOR TOLERANCE LABEL {tolerance_label}")
     print("=" * 60)
 
-    communes_path = os.path.join(DATA_DIR, communes_file_name)
     regions_csv = os.path.join(DATA_DIR, "regions.csv")
     output_path = os.path.join(DATA_DIR, f"regions_{tolerance_label}.geojson.gz")
-
-    if not os.path.exists(communes_path):
-        print(
-            f"⚠️  {communes_path} not found. Run this script without --aggregate first."
-        )
-        return False
 
     if not os.path.exists(regions_csv):
         print(
             f"⚠️  {regions_csv} not found. Run 1_download_decoupage_administratif_data.py first."
         )
         return False
-
-    print("\n📂 Loading communes GeoJSON...")
-    if communes_path.endswith(".gz"):
-        communes_path = f"/vsigzip/{communes_path}"
-    gdf_communes = gpd.read_file(communes_path)
-    print(f"✓ Loaded {len(gdf_communes)} communes")
 
     print("\n📂 Loading régions metadata...")
     df_reg = pd.read_csv(regions_csv, dtype=str)
@@ -214,23 +215,17 @@ def generate_regions_geojson(communes_file_name, tolerance_label):
     return True
 
 
-def generate_interco_geojson(communes_file_name, tolerance_label):
-    """Generate GeoJSON for intercommunalités by merging commune geometries"""
+def generate_interco_geojson(commune_geoms, tolerance_label):
+    """Generate GeoJSON for intercommunalités by merging commune geometries
+    (commune_geoms: code INSEE -> geometry of the level, from load_communes)"""
     print("\n" + "=" * 60)
     print(f"GENERATING INTERCOMMUNALITÉS GEOJSON FOR TOLERANCE LABEL {tolerance_label}")
     print("=" * 60)
 
-    communes_path = os.path.join(DATA_DIR, communes_file_name)
     interco_csv = os.path.join(DATA_DIR, "interco_enriched.csv")
     output_path = os.path.join(
         DATA_DIR, f"intercommunalites_{tolerance_label}.geojson.gz"
     )
-
-    if not os.path.exists(communes_path):
-        print(
-            f"⚠️  {communes_path} not found. Run this script without --aggregate first."
-        )
-        return False
 
     if not os.path.exists(interco_csv):
         print(
@@ -238,25 +233,9 @@ def generate_interco_geojson(communes_file_name, tolerance_label):
         )
         return False
 
-    print("\n📂 Loading communes GeoJSON...")
-    if communes_path.endswith(".gz"):
-        communes_path = f"/vsigzip/{communes_path}"
-    gdf_communes = gpd.read_file(communes_path)
-    print(f"✓ Loaded {len(gdf_communes)} communes")
-
     print("\n📂 Loading intercommunalités metadata...")
     df_interco = pd.read_csv(interco_csv, dtype=str)
     print(f"✓ Loaded {len(df_interco)} intercommunalités")
-
-    # Create a mapping of code INSEE -> geometry
-    print("\n🔄 Creating commune code → geometry mapping...")
-    commune_geoms = {}
-    for idx, row in gdf_communes.iterrows():
-        code = row.get("code_insee")
-        if code:
-            commune_geoms[code] = row.geometry
-
-    print(f"✓ {len(commune_geoms)} communes indexed")
 
     print("\n🔄 Merging commune geometries by intercommunalité...")
 
@@ -341,20 +320,19 @@ def generate_interco_geojson(communes_file_name, tolerance_label):
     return True
 
 
-def generate_aom_geojson(communes_file_name, tolerance_label):
-    """Generate GeoJSON for AOM by merging commune geometries of their members."""
+def generate_aom_geojson(commune_geoms, tolerance_label):
+    """Generate GeoJSON for AOM by merging commune geometries of their members
+    (commune_geoms: code INSEE -> geometry of the level, from load_communes)."""
     print("\n" + "=" * 60)
     print(f"GENERATING AOM GEOJSON FOR TOLERANCE LABEL {tolerance_label}")
     print("=" * 60)
 
-    communes_path = os.path.join(DATA_DIR, communes_file_name)
     aom_csv = os.path.join(DATA_DIR, "aom.csv")
     aom_commune_csv = os.path.join(DATA_DIR, "aom_commune.csv")
     mapping_csv = os.path.join(DATA_DIR, "siren_insee_mapping.csv")
     output_path = os.path.join(DATA_DIR, f"aom_{tolerance_label}.geojson.gz")
 
     required = {
-        communes_path: "communes.geojson (run shapefile conversion first)",
         aom_csv: "aom.csv (run 1_download_decoupage_administratif_data.py first)",
         aom_commune_csv: "aom_commune.csv",
         mapping_csv: "siren_insee_mapping.csv",
@@ -364,12 +342,6 @@ def generate_aom_geojson(communes_file_name, tolerance_label):
             print(f"⚠️  {path} not found ({label})")
             return False
 
-    print("\n📂 Loading communes GeoJSON...")
-    if communes_path.endswith(".gz"):
-        communes_path = f"/vsigzip/{communes_path}"
-    gdf_communes = gpd.read_file(communes_path)
-    print(f"✓ Loaded {len(gdf_communes)} communes")
-
     print("\n📂 Loading AOM metadata...")
     df_aom = pd.read_csv(aom_csv, dtype=str)
     df_members = pd.read_csv(aom_commune_csv, dtype=str)
@@ -377,14 +349,6 @@ def generate_aom_geojson(communes_file_name, tolerance_label):
     print(f"✓ {len(df_aom)} AOM, {len(df_members)} liaisons commune → AOM")
 
     siren_to_insee = dict(zip(df_mapping["Siren"], df_mapping["COM"]))
-
-    print("\n🔄 Creating commune code → geometry mapping...")
-    commune_geoms = {}
-    for _, row in gdf_communes.iterrows():
-        code = row.get("code_insee")
-        if code:
-            commune_geoms[code] = row.geometry
-    print(f"✓ {len(commune_geoms)} communes indexed")
 
     aom_names = dict(zip(df_aom["siren"], df_aom["nom"]))
     members_by_aom = (
@@ -516,38 +480,19 @@ if __name__ == "__main__":
         print("GENERATING AGGREGATED GEOJSON")
         print("=" * 60)
 
-        success_dep = all(
-            [
-                generate_departements_geojson(
-                    f"communes_{tolerance_label}.geojson.gz", tolerance_label
-                )
-                for tolerance_label in levels
-            ]
-        )
-        success_reg = all(
-            [
-                generate_regions_geojson(
-                    f"communes_{tolerance_label}.geojson.gz", tolerance_label
-                )
-                for tolerance_label in levels
-            ]
-        )
-        success_interco = all(
-            [
-                generate_interco_geojson(
-                    f"communes_{tolerance_label}.geojson.gz", tolerance_label
-                )
-                for tolerance_label in levels
-            ]
-        )
-        success_aom = all(
-            [
-                generate_aom_geojson(
-                    f"communes_{tolerance_label}.geojson.gz", tolerance_label
-                )
-                for tolerance_label in levels
-            ]
-        )
+        # communes_<level> is read once per level, for all the unions of the level
+        success_dep = success_reg = success_interco = success_aom = True
+        for tolerance_label in levels:
+            communes = load_communes(tolerance_label)
+            if communes is None:
+                success_dep = success_reg = success_interco = success_aom = False
+                continue
+            gdf_communes, commune_geoms = communes
+            success_dep &= generate_departements_geojson(gdf_communes, tolerance_label)
+            success_reg &= generate_regions_geojson(gdf_communes, tolerance_label)
+            success_interco &= generate_interco_geojson(commune_geoms, tolerance_label)
+            success_aom &= generate_aom_geojson(commune_geoms, tolerance_label)
+            del communes, gdf_communes, commune_geoms
 
         # Final summary
         print("\n" + "=" * 60)

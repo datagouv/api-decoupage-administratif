@@ -35,8 +35,24 @@ DEFAULT_LEVELS = ["5m"]
 GZIP_LEVEL = 6
 
 
-def simplify_geojson(input_filename, tolerance, tolerance_label):
-    """Simplify a GeoJSON file with given tolerance"""
+def read_geojson(input_filename):
+    """Read a GeoJSON file of DATA_DIR once, for all the levels simplified from
+    it. None when the file is missing."""
+    input_path = os.path.join(DATA_DIR, input_filename)
+    if not os.path.exists(input_path):
+        print(f"  ⚠️  File not found: {input_path}")
+        return None
+    print(f"  📂 Loading {input_filename}...", end=" ")
+    if input_path.endswith(".gz"):
+        input_path = f"/vsigzip/{input_path}"
+    gdf = gpd.read_file(input_path)
+    print(f"({len(gdf)} features)")
+    return gdf
+
+
+def simplify_geojson(input_filename, tolerance, tolerance_label, gdf_input):
+    """Simplify a GeoJSON file with given tolerance (gdf_input: the file, read
+    by read_geojson; it isn't changed)"""
 
     input_path = os.path.join(DATA_DIR, input_filename)
 
@@ -54,12 +70,7 @@ def simplify_geojson(input_filename, tolerance, tolerance_label):
     original_size = os.path.getsize(input_path) / (1024 * 1024)
 
     try:
-        # Load GeoJSON
-        print(f"  📂 Loading {input_filename}...", end=" ")
-        if input_path.endswith(".gz"):
-            input_path = f"/vsigzip/{input_path}"
-        gdf = gpd.read_file(input_path)
-        print(f"({len(gdf)} features)")
+        gdf = gdf_input.copy()
 
         # Simplify geometries
         print(
@@ -108,9 +119,16 @@ def simplify_geojson(input_filename, tolerance, tolerance_label):
 
 
 def simplify_communes_arm_geojson(
-    input_filename_communes, input_filename_arm, tolerance, tolerance_label
+    input_filename_communes,
+    input_filename_arm,
+    tolerance,
+    tolerance_label,
+    gdf_communes,
+    gdf_arm,
 ):
-    """Simplify a GeoJSON file with given tolerance"""
+    """Simplify the communes and arrondissements together with given tolerance
+    (gdf_communes, gdf_arm: the files, read by read_geojson; they aren't
+    changed)"""
 
     input_path_communes = os.path.join(DATA_DIR, input_filename_communes)
     input_path_arm = os.path.join(DATA_DIR, input_filename_arm)
@@ -144,24 +162,9 @@ def simplify_communes_arm_geojson(
     original_size_arm = os.path.getsize(input_path_arm) / (1024 * 1024)
 
     try:
-        # Load GeoJSON
-        print(f"  📂 Loading {input_filename_communes}...", end=" ")
-        if input_path_communes.endswith(".gz"):
-            input_path_communes = f"/vsigzip/{input_path_communes}"
-        gdf_communes = gpd.read_file(input_path_communes)
         gdf_communes_no_75056_69123_13055 = gdf_communes[
             ~gdf_communes["code_insee"].isin(["75056", "69123", "13055"])
         ]
-        print(f"({len(gdf_communes)} features)")
-
-        # Simplify geometries for communes alone
-        # print(f"  🔄 Simplifying with tolerance {tolerance_label} ({tolerance}°)...", end=" ")
-        # gdf_communes['geometry'] = gdf_communes['geometry'].simplify_coverage(tolerance)
-        print(f"  📂 Loading {input_filename_arm}...", end=" ")
-        if input_path_arm.endswith(".gz"):
-            input_path_arm = f"/vsigzip/{input_path_arm}"
-        gdf_arm = gpd.read_file(input_path_arm)
-        print(f"({len(gdf_arm)} features)")
 
         # Merge ARM and communes without 75056, 69123, 13055 geometries
         gdf_arm_for_mix = gdf_arm[
@@ -353,9 +356,14 @@ def simplify_all_geojson(levels):
 
     file_results = {"filename": filename, "levels": {}}
 
-    # Apply each simplification level
+    # Read once, then apply each simplification level
+    gdf = read_geojson(filename)
     for level_name, tolerance in levels.items():
-        result = simplify_geojson(filename, tolerance, level_name)
+        result = (
+            None
+            if gdf is None
+            else simplify_geojson(filename, tolerance, level_name, gdf)
+        )
 
         if result:
             file_results["levels"][level_name] = result
@@ -365,14 +373,27 @@ def simplify_all_geojson(levels):
         else:
             failed += 1
 
+    del gdf
     results_summary.append(file_results)
 
     # Apply each simplification level
     file_results_arm = {"filename": "arrondissements.geojson.gz", "levels": {}}
     file_results_communes = {"filename": "communes.geojson.gz", "levels": {}}
+    # Read once, then apply each simplification level
+    gdf_communes = read_geojson("communes.geojson.gz")
+    gdf_arm = read_geojson("arrondissements.geojson.gz")
     for level_name, tolerance in levels.items():
-        results = simplify_communes_arm_geojson(
-            "communes.geojson.gz", "arrondissements.geojson.gz", tolerance, level_name
+        results = (
+            None
+            if gdf_communes is None or gdf_arm is None
+            else simplify_communes_arm_geojson(
+                "communes.geojson.gz",
+                "arrondissements.geojson.gz",
+                tolerance,
+                level_name,
+                gdf_communes,
+                gdf_arm,
+            )
         )
         if results:
             file_results_arm["levels"][level_name] = results[0]
@@ -386,6 +407,8 @@ def simplify_all_geojson(levels):
             skipped += 2
         else:
             failed += 2
+
+    del gdf_communes, gdf_arm
 
     results_summary.append(file_results_arm)
     results_summary.append(file_results_communes)
@@ -456,8 +479,13 @@ def simplify_single_file(filename, levels=None):
     completed = 0
     failed = 0
 
+    gdf = read_geojson(filename)
     for level_name, tolerance in levels_to_use.items():
-        result = simplify_geojson(filename, tolerance, level_name)
+        result = (
+            None
+            if gdf is None
+            else simplify_geojson(filename, tolerance, level_name, gdf)
+        )
         if result:
             completed += 1
         else:
