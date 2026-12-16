@@ -674,65 +674,113 @@ def download_interco_members():
         return None
 
 
-def resolve_communes_for_interco(
-    interco_siren, members_df, interco_df, depth=0, max_depth=5, visited=None
-):
+# Catégories de « Catégorie des membres du groupement » (export BANATIC).
+MEMBER_CATEGORIES = ("commune", "groupement", "personne morale")
+
+
+def prepare_members(members_df: pd.DataFrame) -> pd.DataFrame:
+    """Member rows of the BANATIC export, one per (groupement, member).
+
+    - Rows with a blank siren_membre are dropped: the export lists the
+      groupements a groupement belongs to (« Adhésion … » columns) beside its
+      members, on the same rows; when it has more adhésions than members, the
+      extra rows have no member.
+    - A member listed twice in a groupement keeps one row, the « groupement »
+      one when the categories differ (Métropole de Lyon in the SM du bassin
+      versant de l'Azergues is both « groupement » and « personne morale »).
+    - A category other than MEMBER_CATEGORIES stops the build.
     """
-    Recursively resolve all communes for an intercommunalité
-    Handles cases where members are themselves intercommunalité
+    df = members_df.copy()
+    for col in ("nn_siren", "siren_membre", "categorie_des_membres_du_groupement"):
+        df[col] = df[col].fillna("").astype(str).str.strip()
+
+    blank = df["siren_membre"] == ""
+    if blank.any():
+        print(
+            f"  {int(blank.sum())} rows without siren_membre (adhésions only) ignored"
+        )
+    df = df[~blank]
+
+    categories = set(df["categorie_des_membres_du_groupement"])
+    unknown = sorted(categories - set(MEMBER_CATEGORIES))
+    if unknown:
+        raise RuntimeError(
+            f"Unknown « Catégorie des membres du groupement » {unknown} in the "
+            f"BANATIC export (expected {list(MEMBER_CATEGORIES)}): check how "
+            "resolve_communes_for_interco() must handle them."
+        )
+
+    priority = df["categorie_des_membres_du_groupement"].map(
+        {"groupement": 0, "personne morale": 1, "commune": 2}
+    )
+    keep = (
+        df.assign(_priority=priority)
+        .groupby(["nn_siren", "siren_membre"], sort=False)["_priority"]
+        .idxmin()
+    )
+    duplicates = len(df) - len(keep)
+    if duplicates:
+        print(f"  {duplicates} duplicate (groupement, member) rows ignored")
+    return df.loc[sorted(keep)]
+
+
+def members_by_groupement(members: pd.DataFrame) -> dict[str, list[tuple[str, str]]]:
+    """Groupement SIREN -> [(member SIREN, category)], in the export's order."""
+    result: dict[str, list[tuple[str, str]]] = {}
+    for groupement, member, category in zip(
+        members["nn_siren"],
+        members["siren_membre"],
+        members["categorie_des_membres_du_groupement"],
+    ):
+        result.setdefault(groupement, []).append((member, category))
+    return result
+
+
+def resolve_communes_for_interco(
+    interco_siren, members, interco_sirens, depth=0, max_depth=5, visited=None
+):
+    """SIREN of the communes of a groupement, through its member groupements.
+
+    members: members_by_groupement(); interco_sirens: SIREN of intercos.csv.
+    By « Catégorie des membres du groupement »:
+    - commune: a commune;
+    - groupement: its communes, recursively;
+    - personne morale: its communes when it is in intercos.csv (Métropole de
+      Lyon, Institution Adour), otherwise none (département, région, chambre,
+      CCAS, ASA…).
     """
     if visited is None:
         visited = set()
 
-    if depth > max_depth:
-        return set()
-
-    if interco_siren in visited:
+    if depth > max_depth or interco_siren in visited:
         return set()
 
     visited.add(interco_siren)
 
-    # Find all members of this intercommunalité
-    siren_col = "nn_siren"
-    membre_col = "siren_membre"
-
-    if membre_col is None:
-        return set()
-
-    members = members_df[members_df[siren_col] == interco_siren]
-
-    if len(members) == 0:
-        return set()
-
     communes = set()
-
-    for _, member_row in members.iterrows():
-        member_siren = member_row[membre_col]
-
-        if pd.isna(member_siren):
-            continue
-
-        # Check if this member is itself an intercommunalité
-        interco_siren_col = "nn_siren"
-        is_interco = member_siren in interco_df[interco_siren_col].values
-
-        if is_interco:
-            # Recursively resolve this intercommunalité
-            sub_communes = resolve_communes_for_interco(
-                member_siren, members_df, interco_df, depth + 1, max_depth, visited
-            )
-            communes.update(sub_communes)
-        else:
-            # This is a commune
+    for member_siren, category in members.get(interco_siren, []):
+        if category == "commune":
             communes.add(member_siren)
+        elif category == "groupement" or member_siren in interco_sirens:
+            communes.update(
+                resolve_communes_for_interco(
+                    member_siren,
+                    members,
+                    interco_sirens,
+                    depth + 1,
+                    max_depth,
+                    visited,
+                )
+            )
 
     return communes
 
 
 def report_missing_siren_insee_mapping(missing_mapping, members_df, interco_df):
-    """List the member SIREN that siren_insee_mapping.csv doesn't map to an
-    INSEE code, in data/siren_insee_missing.csv, with the intercommunalités
-    they are in."""
+    """List the communes (members of category « commune ») that
+    siren_insee_mapping.csv doesn't map to an INSEE code, in
+    data/siren_insee_missing.csv, with the intercommunalités they are in.
+    The file is written, with only its header, when there are none."""
     output_file = os.path.join(DATA_DIR, "siren_insee_missing.csv")
     columns = [
         "siren",
@@ -743,7 +791,7 @@ def report_missing_siren_insee_mapping(missing_mapping, members_df, interco_df):
         "intercos_nom",
     ]
     if not missing_mapping:
-        print("\n✓ Every member SIREN has an INSEE code")
+        print("\n✓ Every commune member has an INSEE code")
         pd.DataFrame(columns=columns).to_csv(output_file, index=False)
         return
 
@@ -772,20 +820,35 @@ def report_missing_siren_insee_mapping(missing_mapping, members_df, interco_df):
 
     nb_intercos = len({s for intercos in missing_mapping.values() for s in intercos})
     print(
-        f"\n⚠️  {len(missing_df)} member SIREN have no INSEE code in "
+        f"\n⚠️  {len(missing_df)} communes have no INSEE code in "
         f"siren_insee_mapping.csv ({nb_intercos} intercommunalités affected)"
     )
     print(f"  Full list: {output_file}")
-    print("  By member category:")
-    for categorie, count in (
-        missing_df["categorie_membre"].fillna("?").value_counts().items()
-    ):
-        print(f"    {categorie}: {count}")
-    print("  All member SIREN without INSEE code:")
     for row in missing_df.itertuples():
         print(
             f"    {row.siren!r}  {row.nom_membre}  ({row.categorie_membre}, "
             f"in {row.nb_intercos} intercommunalités: {row.intercos_siren})"
+        )
+
+
+def report_groupements_without_communes(interco_df, members_index):
+    """Print the groupements none of whose members, even through their member
+    groupements, is a commune (members: départements, régions, chambres…).
+    They have no communes_code, hence no geometry."""
+    without = interco_df[interco_df["nb_communes"].astype(int) == 0]
+    if without.empty:
+        return
+    print(
+        f"\n  {len(without)} groupements without any commune among their members "
+        "(no communes_code, no geometry):"
+    )
+    for row in without.itertuples():
+        categories = sorted(
+            {category for _, category in members_index.get(row.nn_siren, [])}
+        )
+        print(
+            f"    {row.nn_siren}  {row.nom_du_groupement}  "
+            f"({row.nature_juridique}; members: {', '.join(categories) or 'none'})"
         )
 
 
@@ -822,6 +885,10 @@ def enrich_interco_with_communes(interco_df, members_df):
 
     interco_siren_col = "nn_siren"
 
+    members = prepare_members(members_df)
+    members_index = members_by_groupement(members)
+    interco_sirens = set(interco_df[interco_siren_col].astype(str).str.strip())
+
     # Add columns for members
     interco_df["membres_siren"] = None
     interco_df["communes_siren"] = None
@@ -839,19 +906,13 @@ def enrich_interco_with_communes(interco_df, members_df):
     for idx, row in interco_df.iterrows():
         interco_siren = row[interco_siren_col]
 
-        # Get direct members
-        siren_col = "nn_siren"
-        membre_col = "siren_membre"
-
-        direct_members = members_df[members_df[siren_col] == interco_siren]
-        membres_list = (
-            direct_members[membre_col].dropna().tolist()
-            if len(direct_members) > 0
-            else []
-        )
+        # Direct members (communes, groupements, personnes morales)
+        membres_list = [member for member, _ in members_index.get(interco_siren, [])]
 
         # Resolve all communes recursively
-        communes = resolve_communes_for_interco(interco_siren, members_df, interco_df)
+        communes = resolve_communes_for_interco(
+            interco_siren, members_index, interco_sirens
+        )
         communes_list = sorted(list(communes))
 
         # Convert SIREN to Code INSEE
@@ -918,7 +979,8 @@ def enrich_interco_with_communes(interco_df, members_df):
             f"\n⚠️  {len(interco_df[interco_df['nb_communes'] > 0]) - interco_with_codes} intercommunalités have communes but no INSEE codes"
         )
 
-    report_missing_siren_insee_mapping(missing_mapping, members_df, interco_df)
+    report_missing_siren_insee_mapping(missing_mapping, members, interco_df)
+    report_groupements_without_communes(interco_df, members_index)
 
     # Save enriched data
     output_file = os.path.join(DATA_DIR, "interco_enriched.csv")
