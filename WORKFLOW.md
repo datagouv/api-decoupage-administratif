@@ -8,8 +8,8 @@ courant, et importent des modules de `app/`.
 
 ```bash
 python3 build_data/0_download_raw.py                            # ⓪ Fichiers originaux des sources → raw/ (seul accès réseau)
-python3 build_data/1_download_decoupage_administratif_data.py   # ① Données tabulaires (COG, Banatic, La Poste, AOM…)
-python3 build_data/2_download_geometries_ign.py                 # ② ADMIN EXPRESS (IGN) + communes OSM → sources/
+python3 build_data/1_prepare_decoupage_administratif_data.py   # ① Données tabulaires (COG, Banatic, La Poste, AOM…)
+python3 build_data/2_extract_geometry_archives.py                 # ② ADMIN EXPRESS (IGN) + communes OSM → sources/
 python3 build_data/3_convert_admin_express_into_geojson.py      # ③ GPKG → GeoJSON
 python3 build_data/4_assemble_communes_and_mairies_from_source.py  # ④ Communes complètes, mairies, arrondissements
 python3 build_data/5_simplify_geojson.py                        # ⑤ Simplification 5m (--all-levels : + 10m / 100m / 1000m)
@@ -50,7 +50,7 @@ Restaurer un `raw/` archivé puis reconstruire sans réseau :
 
 ```bash
 tar -xf raw-2026-12-14.tar           # ou RAW_DIR=/chemin/vers/raw
-BUILD_OFFLINE=1 python3 build_data/1_download_decoupage_administratif_data.py
+BUILD_OFFLINE=1 python3 build_data/1_prepare_decoupage_administratif_data.py
 # … puis les étapes 2 à 7 avec BUILD_OFFLINE=1
 ```
 
@@ -62,7 +62,7 @@ BUILD_OFFLINE=1 python3 build_data/1_download_decoupage_administratif_data.py
 
 ---
 
-### Étape 1 : `1_download_decoupage_administratif_data.py`
+### Étape 1 : `1_prepare_decoupage_administratif_data.py`
 
 Prépare toutes les données tabulaires à partir des fichiers originaux de
 `raw/` (étape 0). Les fichiers produits sont toujours recalculés depuis
@@ -91,7 +91,7 @@ Prépare toutes les données tabulaires à partir des fichiers originaux de
 
 ---
 
-### Étape 2 : `2_download_geometries_ign.py`
+### Étape 2 : `2_extract_geometry_archives.py`
 
 Extrait dans `sources/` (à la racine du dépôt) les archives de `raw/` :
 - ADMIN EXPRESS de l’IGN (GeoPackage WGS84, archive 7z d’environ 600 Mo,
@@ -213,8 +213,8 @@ pip install --require-hashes -r requirements.txt
 sudo apt install libsqlite3-mod-spatialite   # Debian / Ubuntu
 
 python3 build_data/0_download_raw.py
-python3 build_data/1_download_decoupage_administratif_data.py
-python3 build_data/2_download_geometries_ign.py
+python3 build_data/1_prepare_decoupage_administratif_data.py
+python3 build_data/2_extract_geometry_archives.py
 python3 build_data/3_convert_admin_express_into_geojson.py
 python3 build_data/4_assemble_communes_and_mairies_from_source.py
 python3 build_data/5_simplify_geojson.py
@@ -350,8 +350,8 @@ workers). Les images de base sont épinglées par digest : pour en changer,
 ```bash
 python3 build_data/reset_database.py   # supprime data/apigeo.db
 python3 build_data/0_download_raw.py --refresh   # nouvelles versions des sources dans raw/
-python3 build_data/1_download_decoupage_administratif_data.py
-python3 build_data/2_download_geometries_ign.py
+python3 build_data/1_prepare_decoupage_administratif_data.py
+python3 build_data/2_extract_geometry_archives.py
 python3 build_data/3_convert_admin_express_into_geojson.py
 python3 build_data/4_assemble_communes_and_mairies_from_source.py
 python3 build_data/5_simplify_geojson.py

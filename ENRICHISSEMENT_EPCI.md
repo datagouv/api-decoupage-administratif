@@ -8,7 +8,7 @@ Un **EPCI** est un regroupement de communes qui s'associent pour exercer certain
 
 ## 📊 Données enrichies
 
-Le script `1_download_decoupage_administratif_data.py` télécharge notamment **trois sources Banatic/COG** :
+Le script `1_prepare_decoupage_administratif_data.py` lit dans `raw/` notamment **trois sources Banatic/COG** :
 
 1. **COG (Code Officiel Géographique)** - INSEE
    - Codes INSEE, noms, types, etc.
@@ -127,7 +127,7 @@ Pour régénérer les données avec les informations EPCI :
 
 ```bash
 # 1. Télécharger les données enrichies (SIREN + EPCI)
-python3 1_download_decoupage_administratif_data.py
+python3 1_prepare_decoupage_administratif_data.py
 
 # Sortie attendue :
 # ============================================================

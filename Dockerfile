@@ -93,8 +93,8 @@ RUN echo "DATA_VERSION=${DATA_VERSION}" && mkdir -p data sources raw
 # fichier au lieu de le télécharger.
 RUN python build_data/0_download_raw.py
 ENV BUILD_OFFLINE=1
-RUN python build_data/1_download_decoupage_administratif_data.py
-RUN python build_data/2_download_geometries_ign.py
+RUN python build_data/1_prepare_decoupage_administratif_data.py
+RUN python build_data/2_extract_geometry_archives.py
 RUN python build_data/3_convert_admin_express_into_geojson.py
 RUN python build_data/4_assemble_communes_and_mairies_from_source.py
 RUN python build_data/5_simplify_geojson.py

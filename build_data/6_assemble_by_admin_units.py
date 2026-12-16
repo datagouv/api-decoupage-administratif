@@ -88,7 +88,7 @@ def generate_departements_geojson(gdf_communes, tolerance_label):
 
     if not os.path.exists(departements_csv):
         print(
-            f"⚠️  {departements_csv} not found. Run 1_download_decoupage_administratif_data.py first."
+            f"⚠️  {departements_csv} not found. Run 1_prepare_decoupage_administratif_data.py first."
         )
         return False
 
@@ -158,7 +158,7 @@ def generate_regions_geojson(gdf_communes, tolerance_label):
 
     if not os.path.exists(regions_csv):
         print(
-            f"⚠️  {regions_csv} not found. Run 1_download_decoupage_administratif_data.py first."
+            f"⚠️  {regions_csv} not found. Run 1_prepare_decoupage_administratif_data.py first."
         )
         return False
 
@@ -229,7 +229,7 @@ def generate_interco_geojson(commune_geoms, tolerance_label):
 
     if not os.path.exists(interco_csv):
         print(
-            f"⚠️  {interco_csv} not found. Run 1_download_decoupage_administratif_data.py first."
+            f"⚠️  {interco_csv} not found. Run 1_prepare_decoupage_administratif_data.py first."
         )
         return False
 
@@ -333,7 +333,7 @@ def generate_aom_geojson(commune_geoms, tolerance_label):
     output_path = os.path.join(DATA_DIR, f"aom_{tolerance_label}.geojson.gz")
 
     required = {
-        aom_csv: "aom.csv (run 1_download_decoupage_administratif_data.py first)",
+        aom_csv: "aom.csv (run 1_prepare_decoupage_administratif_data.py first)",
         aom_commune_csv: "aom_commune.csv",
         mapping_csv: "siren_insee_mapping.csv",
     }

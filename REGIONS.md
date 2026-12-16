@@ -148,8 +148,8 @@ curl "http://localhost:8000/regions/84?geometry=true"
 ## 🚀 Installation et utilisation
 
 ```bash
-python3 1_download_decoupage_administratif_data.py   # regions.csv
-python3 2_download_geometries_ign.py
+python3 1_prepare_decoupage_administratif_data.py   # regions.csv
+python3 2_extract_geometry_archives.py
 python3 3_convert_shape_into_geojson.py              # regions.geojson
 python3 4_simplify_geojson.py
 python3 5_load_into_spatialite.py                    # regions_metadata + regions_geometries + vue
@@ -298,8 +298,8 @@ Vérifier `data/regions_5m.geojson` (scripts 3 et 4).
 ## 🎯 Workflow complet
 
 ```bash
-python3 1_download_decoupage_administratif_data.py
-python3 2_download_geometries_ign.py
+python3 1_prepare_decoupage_administratif_data.py
+python3 2_extract_geometry_archives.py
 python3 3_convert_shape_into_geojson.py
 python3 4_simplify_geojson.py
 python3 5_load_into_spatialite.py

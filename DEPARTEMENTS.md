@@ -128,8 +128,8 @@ curl "http://localhost:8000/departements/2A?geometry=true"
 Les métadonnées départements sont téléchargées par le script 1 ; les géométries sont agrégées au script 3.
 
 ```bash
-python3 1_download_decoupage_administratif_data.py   # departements.csv
-python3 2_download_geometries_ign.py
+python3 1_prepare_decoupage_administratif_data.py   # departements.csv
+python3 2_extract_geometry_archives.py
 python3 3_convert_shape_into_geojson.py              # departements.geojson
 python3 4_simplify_geojson.py
 python3 5_load_into_spatialite.py
@@ -250,8 +250,8 @@ Vérifier la présence de `data/departements_5m.geojson` (scripts 3 et 4).
 ## 🎯 Workflow complet
 
 ```bash
-python3 1_download_decoupage_administratif_data.py
-python3 2_download_geometries_ign.py
+python3 1_prepare_decoupage_administratif_data.py
+python3 2_extract_geometry_archives.py
 python3 3_convert_shape_into_geojson.py
 python3 4_simplify_geojson.py
 python3 5_load_into_spatialite.py

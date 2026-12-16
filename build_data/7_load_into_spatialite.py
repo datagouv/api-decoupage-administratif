@@ -392,7 +392,7 @@ def load_commune_data(engine):
 
     if not dataframes:
         print("❌ No CSV files found!")
-        print("Please run 1_download_decoupage_administratif_data.py first")
+        print("Please run 1_prepare_decoupage_administratif_data.py first")
         sys.exit(1)
 
     # Concatenate all dataframes
@@ -616,7 +616,7 @@ def load_commune_geometries(engine):
     if not geodataframes:
         print("❌ No GeoJSON files found!")
         print(
-            "Please run 2_download_geometries_ign.py, 3_convert_admin_express_into_geojson.py, 4_assemble_communes_and_mairies_from_source.py, 5_simplify_geojson.py and 6_assemble_by_admin_units.py first"
+            "Please run 2_extract_geometry_archives.py, 3_convert_admin_express_into_geojson.py, 4_assemble_communes_and_mairies_from_source.py, 5_simplify_geojson.py and 6_assemble_by_admin_units.py first"
         )
         sys.exit(1)
 
@@ -992,7 +992,7 @@ def load_aom(engine):
 
     if not os.path.exists(AOM_CSV):
         print(f"⚠️  File not found: {AOM_CSV}")
-        print("  Please run 1_download_decoupage_administratif_data.py first")
+        print("  Please run 1_prepare_decoupage_administratif_data.py first")
         return None
 
     if not os.path.exists(AOM_COMMUNE_CSV):
