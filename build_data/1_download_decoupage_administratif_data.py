@@ -25,8 +25,10 @@ from __future__ import annotations
 import json
 import os
 import re
+import zipfile
 
 import pandas as pd
+from download_urls import BANATIC_SIREN_YEAR, DGCL_EPCI_YEAR
 from raw_sources import raw_path
 
 # Directories
@@ -44,87 +46,75 @@ AOM_FILE = os.path.join(DATA_DIR, "aom.csv")
 AOM_COMMUNE_FILE = os.path.join(DATA_DIR, "aom_commune.csv")
 
 
+def read_banatic_siren(source, year: str) -> pd.DataFrame:
+    """COM -> Siren from the BANATIC zip of « Correspondance code commune INSEE
+    - SIREN » tables (one Banatic_SirenInsee<year>.xlsx per year)."""
+    member = f"Banatic_SirenInsee{year}.xlsx"
+    with zipfile.ZipFile(source) as archive:
+        if member not in archive.namelist():
+            raise RuntimeError(
+                f"{member} is not in {source} "
+                f"({', '.join(sorted(archive.namelist()))}). Check "
+                "BANATIC_SIREN_URL and BANATIC_SIREN_YEAR in download_urls.py."
+            )
+        with archive.open(member) as handle:
+            banatic_df = pd.read_excel(handle, dtype=str, engine="openpyxl")
+
+    print(f"✓ {member}: {len(banatic_df)} rows")
+    print(f"  Columns: {', '.join(banatic_df.columns)}")
+
+    banatic_df.columns = banatic_df.columns.str.strip()
+    missing = {"insee", "siren"} - set(banatic_df.columns)
+    if missing:
+        raise RuntimeError(f"{member}: missing columns {sorted(missing)}")
+
+    banatic_df = banatic_df.rename(columns={"insee": "COM", "siren": "Siren"})
+    banatic_df = banatic_df[["COM", "Siren"]].dropna()
+    banatic_df["COM"] = banatic_df["COM"].str.strip()
+    banatic_df["Siren"] = banatic_df["Siren"].str.strip()
+    return banatic_df.drop_duplicates(subset=["COM"], keep="first")
+
+
 def download_communes_siren():
     """Read the Banatic mapping between siren and cog commune (raw/)"""
 
     mapping_file = os.path.join(DATA_DIR, "siren_insee_mapping.csv")
     source = raw_path("banatic_siren")
-    print(f"\n📥 Loading Banatic SIREN data from {source}...")
+    print(f"\n📥 Loading Banatic SIREN data ({BANATIC_SIREN_YEAR}) from {source}...")
 
-    encodings = ["utf-8", "latin1", "cp1252", "iso-8859-1"]
-    banatic_df = None
+    banatic_df = read_banatic_siren(source, BANATIC_SIREN_YEAR)
+    print(f"✓ {len(banatic_df)} unique SIREN mappings")
+    print(
+        f" Saving SIREN mapping to {mapping_file}... (we will reuse it in other scripts)"
+    )
+    banatic_df.to_csv(mapping_file, index=False, encoding="utf-8")
+    print("✓ Mapping saved")
+    return banatic_df
 
-    for encoding in encodings:
-        try:
-            banatic_df = pd.read_csv(
-                source,
-                encoding=encoding,
-                dtype=str,
-                sep=";",  # Banatic uses semicolon separator
+
+def read_epci_communes(source, year: str) -> pd.DataFrame:
+    """Siren (commune) -> siren_interco, nom_interco from the DGCL
+    epcicom<year>.xlsx file (sheet Epcicom<year>, one row per commune)."""
+    sheet = f"Epcicom{year}"
+    with pd.ExcelFile(source, engine="openpyxl") as workbook:
+        sheets = [str(name) for name in workbook.sheet_names]
+        if sheet not in sheets:
+            raise RuntimeError(
+                f"Sheet {sheet} is not in {source} ({', '.join(sheets)}). Check "
+                "BANATIC_INTERCO_URL and DGCL_EPCI_YEAR in download_urls.py."
             )
-            print(f"✓ Successfully loaded with encoding: {encoding}")
-            break
-        except Exception:
-            continue
+        interco_df = pd.read_excel(workbook, sheet_name=sheet, dtype=str)
 
-    if banatic_df is None:
-        print("❌ Could not load Banatic file with any encoding")
-        return None
-
-    print(f"✓ Banatic data loaded: {len(banatic_df)} rows")
-    print(f"  Columns: {', '.join(banatic_df.columns)}")
-
-    banatic_df.columns = banatic_df.columns.str.strip()
-    banatic_df = banatic_df.rename(columns={"Code INSEE de la commune": "COM"})
-
-    if "Siren" in banatic_df.columns:
-        banatic_df = banatic_df[["COM", "Siren"]].copy()
-        banatic_df = banatic_df.drop_duplicates(subset=["COM"], keep="first")
-        print(f"✓ {len(banatic_df)} unique SIREN mappings")
-        print(
-            f" Saving SIREN mapping to {mapping_file}... (we will reuse it in other scripts)"
-        )
-        banatic_df.to_csv(mapping_file, index=False, encoding="utf-8")
-        print("✓ Mapping saved")
-        return banatic_df
-    else:
-        print(" 'Siren' column not found in Banatic data")
-        return None
-
-
-def download_banatic_interco():
-    """Read Banatic intercommunalité data (raw/)"""
-    source = raw_path("banatic_perimetre_epci")
-    print(f"\n  Loading Banatic intercommunalité data from {source}...")
-
-    encodings = ["utf-8", "latin1", "cp1252", "iso-8859-1"]
-    interco_df = None
-
-    for encoding in encodings:
-        try:
-            interco_df = pd.read_csv(source, encoding=encoding, dtype=str, sep=";")
-            print(f"✓ Successfully loaded with encoding: {encoding}")
-            break
-        except Exception:
-            continue
-
-    if interco_df is None:
-        print("  Could not load Banatic intercommunalité file with any encoding")
-        return None
-
-    print(f"✓ Banatic intercommunalité data loaded: {len(interco_df)} rows")
+    print(f"✓ {sheet}: {len(interco_df)} rows")
     print(f"  Columns: {', '.join(interco_df.columns)}")
 
     interco_df.columns = interco_df.columns.str.strip()
-
     required_cols = ["siren_membre", "siren", "raison_sociale"]
-    missing_cols = [col for col in required_cols if col not in interco_df.columns]
+    missing = [col for col in required_cols if col not in interco_df.columns]
+    if missing:
+        raise RuntimeError(f"{sheet}: missing columns {missing}")
 
-    if missing_cols:
-        print(f"   Missing columns: {', '.join(missing_cols)}")
-        return None
-
-    interco_df = interco_df[required_cols].copy()
+    interco_df = interco_df[required_cols].dropna(subset=["siren_membre"])
     interco_df = interco_df.rename(
         columns={
             "siren_membre": "Siren",  # SIREN de la commune (pour le matching)
@@ -132,13 +122,17 @@ def download_banatic_interco():
             "raison_sociale": "nom_interco",  # Nom de l'intercommunalité
         }
     )
+    for col in interco_df.columns:
+        interco_df[col] = interco_df[col].str.strip()
+    return interco_df.drop_duplicates(subset=["Siren"], keep="first")
 
-    interco_df = interco_df.drop_duplicates(subset=["Siren"], keep="first")
 
-    interco_df = interco_df[interco_df["Siren"].notna()].copy()
-
+def download_banatic_interco():
+    """Read the communes of each EPCI à fiscalité propre (DGCL, raw/)"""
+    source = raw_path("banatic_perimetre_epci")
+    print(f"\n  Loading EPCI composition ({DGCL_EPCI_YEAR}) from {source}...")
+    interco_df = read_epci_communes(source, DGCL_EPCI_YEAR)
     print(f"✓ {len(interco_df)} unique intercommunalité mappings")
-
     return interco_df
 
 
@@ -505,76 +499,142 @@ def download_regions():
     return df
 
 
-def download_interco_list():
-    """Read the intercommunalité list from Banatic (raw/)"""
+# Natures juridiques des EPCI à fiscalité propre : liste DGCL (epcisanscom) ;
+# les autres groupements viennent de l'export BANATIC.
+EPCI_FP_NATURES = ("CA", "CC", "CU", "METRO", "MET69")
+
+# Colonnes de intercos.csv : celles de liste-des-groupements-france-entiere
+# (BANATIC), que l'export BANATIC répète sur chaque ligne de membre.
+GROUPEMENT_COLUMNS = [
+    "departement",
+    "arrondissement_siege",
+    "commune_siege",
+    "nn_siren",
+    "nom_du_groupement",
+    "nature_juridique",
+    "mode_de_financement",
+    "date_de_creation",
+    "date_d'effet",
+    "population_totale",
+    "civilite_president",
+    "nom_president",
+    "prenom_president",
+    "nombre_de_membres",
+    "nombre_de_competences_exercees",
+]
+
+# Colonnes de la liste DGCL ; les autres colonnes des EPCI viennent de
+# l'export BANATIC (même SIREN). Population des EPCI : population municipale
+# (pmun), comme leurs communes et l'API historique (populationMunicipale de
+# @etalab/decoupage-administratif), pas la population totale (ptot) ; la
+# colonne garde le nom population_totale de l'export BANATIC.
+DGCL_EPCI_COLUMNS = {
+    "siren_epci": "nn_siren",
+    "nom_complet": "nom_du_groupement",
+    "nj_epci{year}": "nature_juridique",
+    "fisc_epci{year}": "mode_de_financement",
+    "pmun_epci_{year}": "population_totale",
+    "nb_com_{year}": "nombre_de_membres",
+    "dep_epci": "dep_code",
+}
+
+# « 01 - Ain », « 012 - Bourg-en-Bresse », « 210100160 - Arbigny » dans
+# l'export BANATIC ; liste-des-groupements n'avait que le nom.
+CODE_PREFIX = r"^\S+ - "
+PREFIXED_COLUMNS = ("departement", "arrondissement_siege", "commune_siege")
+
+
+def read_epci_list(source, year: str) -> pd.DataFrame:
+    """EPCI à fiscalité propre of the DGCL epcisanscom<year>.xlsx file
+    (sheet Epcisanscom<year>), with the intercos.csv column names."""
+    sheet = f"Epcisanscom{year}"
+    with pd.ExcelFile(source, engine="openpyxl") as workbook:
+        sheets = [str(name) for name in workbook.sheet_names]
+        if sheet not in sheets:
+            raise RuntimeError(
+                f"Sheet {sheet} is not in {source} ({', '.join(sheets)}). Check "
+                "DGCL_EPCI_LIST_URL and DGCL_EPCI_YEAR in download_urls.py."
+            )
+        df = pd.read_excel(workbook, sheet_name=sheet, dtype=str)
+
+    print(f"✓ {sheet}: {len(df)} rows")
+    df.columns = df.columns.str.strip()
+    columns = {k.format(year=year): v for k, v in DGCL_EPCI_COLUMNS.items()}
+    missing = [col for col in columns if col not in df.columns]
+    if missing:
+        raise RuntimeError(f"{sheet}: missing columns {missing}")
+
+    df = df[list(columns)].rename(columns=columns)
+    for col in df.columns:
+        df[col] = df[col].str.strip()
+    return df[df["nature_juridique"].isin(EPCI_FP_NATURES)]
+
+
+def build_interco_list(
+    epci_df: pd.DataFrame,
+    members_df: pd.DataFrame,
+    departement_names: dict[str, str] | None = None,
+) -> pd.DataFrame:
+    """intercos.csv: the EPCI à fiscalité propre of the DGCL list, and the other
+    groupements of the BANATIC export (one row per groupement).
+
+    departement_names (code -> COG name) names the département of an EPCI
+    missing from the export."""
+    groupements = members_df[GROUPEMENT_COLUMNS].drop_duplicates("nn_siren").copy()
+    for col in GROUPEMENT_COLUMNS:
+        groupements[col] = groupements[col].str.strip()
+    groupements["dep_code"] = groupements["departement"].str.extract(
+        r"^(\S+) - ", expand=False
+    )
+    for col in PREFIXED_COLUMNS:
+        groupements[col] = groupements[col].str.replace(CODE_PREFIX, "", regex=True)
+
+    others = groupements[~groupements["nature_juridique"].isin(EPCI_FP_NATURES)]
+
+    # Columns the DGCL list doesn't have, from the export (same SIREN)
+    from_export = [col for col in GROUPEMENT_COLUMNS if col not in epci_df.columns]
+    epci = epci_df.merge(
+        groupements.set_index("nn_siren")[from_export],
+        left_on="nn_siren",
+        right_index=True,
+        how="left",
+    )
+    not_in_export = epci["departement"].isna().sum()
+    if not_in_export:
+        print(f"⚠️  {not_in_export} EPCI not in the BANATIC export: columns left empty")
+        if departement_names:
+            epci["departement"] = epci["departement"].fillna(
+                epci["dep_code"].map(departement_names)
+            )
+
+    df = pd.concat([epci, others], ignore_index=True)
+    df = df.sort_values(["dep_code", "nn_siren"], kind="stable")
+    return df[GROUPEMENT_COLUMNS].reset_index(drop=True)
+
+
+def download_interco_list(members_df: pd.DataFrame) -> pd.DataFrame:
+    """intercos.csv from the DGCL EPCI list and the BANATIC export (raw/)"""
 
     print("\n" + "=" * 80)
-    print("LOADING INTERCOMMUNALITÉ LIST FROM BANATIC")
+    print("BUILDING INTERCOMMUNALITÉ LIST (DGCL EPCI + BANATIC GROUPEMENTS)")
     print("=" * 80)
 
     os.makedirs(DATA_DIR, exist_ok=True)
+    source = raw_path("dgcl_epci_list")
+    print(f"\n📥 Loading EPCI list ({DGCL_EPCI_YEAR}) from {source}...")
+    epci_df = read_epci_list(source, DGCL_EPCI_YEAR)
 
-    print("\n📥 Loading intercommunalité list from Banatic...")
-    try:
-        source = raw_path("banatic_groupements")
-    except Exception as e:
-        print(f"❌ Error getting file: {e}")
-        return None
-
-    print("\n🔧 Parsing intercommunalité data...")
-
-    # Try different encodings (Banatic files are often in latin1/cp1252)
-    encodings = ["utf-8", "latin1", "cp1252", "iso-8859-1"]
-    df = None
-
-    for encoding in encodings:
-        try:
-            df = pd.read_csv(
-                source,
-                encoding=encoding,
-                dtype=str,
-                sep=";",
-                low_memory=False,
-            )
-            print(f"✓ Successfully loaded with encoding: {encoding}")
-            break
-        except Exception:
-            continue
-
-    if df is None:
-        print("❌ Could not load intercommunalité file with any encoding")
-        return None
-
-    print(f"✓ Loaded {len(df)} intercommunalité")
-    print(f"  Columns: {', '.join(df.columns)}")
-
-    # Rename columns to lowercase and clean
-    df.columns = (
-        df.columns.str.strip()
-        .str.lower()
-        .str.replace(" ", "_")
-        .str.replace("°", "n")
-        .str.normalize("NFKD")
-        .str.encode("ascii", errors="ignore")
-        .str.decode("utf-8")
+    cog = pd.read_csv(raw_path("cog_departements"), dtype=str)
+    df = build_interco_list(epci_df, members_df, dict(zip(cog["DEP"], cog["LIBELLE"])))
+    counts = df["nature_juridique"].isin(EPCI_FP_NATURES).value_counts()
+    print(
+        f"✓ {len(df)} groupements: {counts.get(True, 0)} EPCI à fiscalité propre "
+        f"(DGCL), {counts.get(False, 0)} others (BANATIC)"
     )
 
-    # Save to CSV
     print(f"\n💾 Saving to {INTERCO_FILE}...")
     df.to_csv(INTERCO_FILE, index=False, encoding="utf-8")
     print(f"✓ Saved {len(df)} intercommunalité")
-
-    print("\n✅ INTERCOMMUNALITÉ LIST LOADED SUCCESSFULLY!")
-
-    # Show some examples
-    print("\nExamples of intercommunalité:")
-    for i in range(min(5, len(df))):
-        row = df.iloc[i]
-        siren = row.get("nn_siren", "N/A")
-        nom = row.get("nom_du_groupement", "N/A")
-        nature = row.get("nature_juridique", "N/A")
-        print(f"  {siren} - {nom} ({nature})")
-
     return df
 
 
@@ -617,59 +677,182 @@ def download_interco_members():
         return None
 
 
-def resolve_communes_for_interco(
-    interco_siren, members_df, interco_df, depth=0, max_depth=5, visited=None
-):
+# Catégories de « Catégorie des membres du groupement » (export BANATIC).
+MEMBER_CATEGORIES = ("commune", "groupement", "personne morale")
+
+
+def prepare_members(members_df: pd.DataFrame) -> pd.DataFrame:
+    """Member rows of the BANATIC export, one per (groupement, member).
+
+    - Rows with a blank siren_membre are dropped: the export lists the
+      groupements a groupement belongs to (« Adhésion … » columns) beside its
+      members, on the same rows; when it has more adhésions than members, the
+      extra rows have no member.
+    - A member listed twice in a groupement keeps one row, the « groupement »
+      one when the categories differ (Métropole de Lyon in the SM du bassin
+      versant de l'Azergues is both « groupement » and « personne morale »).
+    - A category other than MEMBER_CATEGORIES stops the build.
     """
-    Recursively resolve all communes for an intercommunalité
-    Handles cases where members are themselves intercommunalité
+    df = members_df.copy()
+    for col in ("nn_siren", "siren_membre", "categorie_des_membres_du_groupement"):
+        df[col] = df[col].fillna("").astype(str).str.strip()
+
+    blank = df["siren_membre"] == ""
+    if blank.any():
+        print(
+            f"  {int(blank.sum())} rows without siren_membre (adhésions only) ignored"
+        )
+    df = df[~blank]
+
+    categories = set(df["categorie_des_membres_du_groupement"])
+    unknown = sorted(categories - set(MEMBER_CATEGORIES))
+    if unknown:
+        raise RuntimeError(
+            f"Unknown « Catégorie des membres du groupement » {unknown} in the "
+            f"BANATIC export (expected {list(MEMBER_CATEGORIES)}): check how "
+            "resolve_communes_for_interco() must handle them."
+        )
+
+    priority = df["categorie_des_membres_du_groupement"].map(
+        {"groupement": 0, "personne morale": 1, "commune": 2}
+    )
+    keep = (
+        df.assign(_priority=priority)
+        .groupby(["nn_siren", "siren_membre"], sort=False)["_priority"]
+        .idxmin()
+    )
+    duplicates = len(df) - len(keep)
+    if duplicates:
+        print(f"  {duplicates} duplicate (groupement, member) rows ignored")
+    return df.loc[sorted(keep)]
+
+
+def members_by_groupement(members: pd.DataFrame) -> dict[str, list[tuple[str, str]]]:
+    """Groupement SIREN -> [(member SIREN, category)], in the export's order."""
+    result: dict[str, list[tuple[str, str]]] = {}
+    for groupement, member, category in zip(
+        members["nn_siren"],
+        members["siren_membre"],
+        members["categorie_des_membres_du_groupement"],
+    ):
+        result.setdefault(groupement, []).append((member, category))
+    return result
+
+
+def resolve_communes_for_interco(
+    interco_siren, members, interco_sirens, depth=0, max_depth=5, visited=None
+):
+    """SIREN of the communes of a groupement, through its member groupements.
+
+    members: members_by_groupement(); interco_sirens: SIREN of intercos.csv.
+    By « Catégorie des membres du groupement »:
+    - commune: a commune;
+    - groupement: its communes, recursively;
+    - personne morale: its communes when it is in intercos.csv (Métropole de
+      Lyon, Institution Adour), otherwise none (département, région, chambre,
+      CCAS, ASA…).
     """
     if visited is None:
         visited = set()
 
-    if depth > max_depth:
-        return set()
-
-    if interco_siren in visited:
+    if depth > max_depth or interco_siren in visited:
         return set()
 
     visited.add(interco_siren)
 
-    # Find all members of this intercommunalité
-    siren_col = "nn_siren"
-    membre_col = "siren_membre"
-
-    if membre_col is None:
-        return set()
-
-    members = members_df[members_df[siren_col] == interco_siren]
-
-    if len(members) == 0:
-        return set()
-
     communes = set()
-
-    for _, member_row in members.iterrows():
-        member_siren = member_row[membre_col]
-
-        if pd.isna(member_siren):
-            continue
-
-        # Check if this member is itself an intercommunalité
-        interco_siren_col = "nn_siren"
-        is_interco = member_siren in interco_df[interco_siren_col].values
-
-        if is_interco:
-            # Recursively resolve this intercommunalité
-            sub_communes = resolve_communes_for_interco(
-                member_siren, members_df, interco_df, depth + 1, max_depth, visited
-            )
-            communes.update(sub_communes)
-        else:
-            # This is a commune
+    for member_siren, category in members.get(interco_siren, []):
+        if category == "commune":
             communes.add(member_siren)
+        elif category == "groupement" or member_siren in interco_sirens:
+            communes.update(
+                resolve_communes_for_interco(
+                    member_siren,
+                    members,
+                    interco_sirens,
+                    depth + 1,
+                    max_depth,
+                    visited,
+                )
+            )
 
     return communes
+
+
+def report_missing_siren_insee_mapping(missing_mapping, members_df, interco_df):
+    """List the communes (members of category « commune ») that
+    siren_insee_mapping.csv doesn't map to an INSEE code, in
+    data/siren_insee_missing.csv, with the intercommunalités they are in.
+    The file is written, with only its header, when there are none."""
+    output_file = os.path.join(DATA_DIR, "siren_insee_missing.csv")
+    columns = [
+        "siren",
+        "nom_membre",
+        "categorie_membre",
+        "nb_intercos",
+        "intercos_siren",
+        "intercos_nom",
+    ]
+    if not missing_mapping:
+        print("\n✓ Every commune member has an INSEE code")
+        pd.DataFrame(columns=columns).to_csv(output_file, index=False)
+        return
+
+    members = members_df.drop_duplicates("siren_membre").set_index("siren_membre")
+    interco_names = dict(zip(interco_df["nn_siren"], interco_df["nom_du_groupement"]))
+    rows = []
+    for siren, intercos in sorted(missing_mapping.items()):
+        intercos = sorted(set(intercos))
+        member = members.loc[siren] if siren in members.index else None
+        rows.append(
+            {
+                "siren": siren,
+                "nom_membre": None if member is None else member["nom_membre"],
+                "categorie_membre": None
+                if member is None
+                else member["categorie_des_membres_du_groupement"],
+                "nb_intercos": len(intercos),
+                "intercos_siren": json.dumps(intercos),
+                "intercos_nom": json.dumps(
+                    [interco_names.get(s) for s in intercos], ensure_ascii=False
+                ),
+            }
+        )
+    missing_df = pd.DataFrame(rows, columns=columns)
+    missing_df.to_csv(output_file, index=False, encoding="utf-8")
+
+    nb_intercos = len({s for intercos in missing_mapping.values() for s in intercos})
+    print(
+        f"\n⚠️  {len(missing_df)} communes have no INSEE code in "
+        f"siren_insee_mapping.csv ({nb_intercos} intercommunalités affected)"
+    )
+    print(f"  Full list: {output_file}")
+    for row in missing_df.itertuples():
+        print(
+            f"    {row.siren!r}  {row.nom_membre}  ({row.categorie_membre}, "
+            f"in {row.nb_intercos} intercommunalités: {row.intercos_siren})"
+        )
+
+
+def report_groupements_without_communes(interco_df, members_index):
+    """Print the groupements none of whose members, even through their member
+    groupements, is a commune (members: départements, régions, chambres…).
+    They have no communes_code, hence no geometry."""
+    without = interco_df[interco_df["nb_communes"].astype(int) == 0]
+    if without.empty:
+        return
+    print(
+        f"\n  {len(without)} groupements without any commune among their members "
+        "(no communes_code, no geometry):"
+    )
+    for row in without.itertuples():
+        categories = sorted(
+            {category for _, category in members_index.get(row.nn_siren, [])}
+        )
+        print(
+            f"    {row.nn_siren}  {row.nom_du_groupement}  "
+            f"({row.nature_juridique}; members: {', '.join(categories) or 'none'})"
+        )
 
 
 def enrich_interco_with_communes(interco_df, members_df):
@@ -705,6 +888,10 @@ def enrich_interco_with_communes(interco_df, members_df):
 
     interco_siren_col = "nn_siren"
 
+    members = prepare_members(members_df)
+    members_index = members_by_groupement(members)
+    interco_sirens = set(interco_df[interco_siren_col].astype(str).str.strip())
+
     # Add columns for members
     interco_df["membres_siren"] = None
     interco_df["communes_siren"] = None
@@ -716,23 +903,19 @@ def enrich_interco_with_communes(interco_df, members_df):
 
     total = len(interco_df)
     processed = 0
+    # Member SIREN without INSEE code -> SIREN of the intercommunalités it is in
+    missing_mapping: dict[str, list[str]] = {}
 
     for idx, row in interco_df.iterrows():
         interco_siren = row[interco_siren_col]
 
-        # Get direct members
-        siren_col = "nn_siren"
-        membre_col = "siren_membre"
-
-        direct_members = members_df[members_df[siren_col] == interco_siren]
-        membres_list = (
-            direct_members[membre_col].dropna().tolist()
-            if len(direct_members) > 0
-            else []
-        )
+        # Direct members (communes, groupements, personnes morales)
+        membres_list = [member for member, _ in members_index.get(interco_siren, [])]
 
         # Resolve all communes recursively
-        communes = resolve_communes_for_interco(interco_siren, members_df, interco_df)
+        communes = resolve_communes_for_interco(
+            interco_siren, members_index, interco_sirens
+        )
         communes_list = sorted(list(communes))
 
         # Convert SIREN to Code INSEE
@@ -741,6 +924,8 @@ def enrich_interco_with_communes(interco_df, members_df):
             code_insee = siren_to_insee.get(siren)
             if code_insee:
                 communes_code_list.append(code_insee)
+            else:
+                missing_mapping.setdefault(siren, []).append(interco_siren)
         communes_code_list = sorted(communes_code_list)
         departements_code_list = sorted(
             list(
@@ -796,7 +981,9 @@ def enrich_interco_with_communes(interco_df, members_df):
         print(
             f"\n⚠️  {len(interco_df[interco_df['nb_communes'] > 0]) - interco_with_codes} intercommunalités have communes but no INSEE codes"
         )
-        print("  This may be due to missing SIREN → INSEE mapping")
+
+    report_missing_siren_insee_mapping(missing_mapping, members, interco_df)
+    report_groupements_without_communes(interco_df, members_index)
 
     # Save enriched data
     output_file = os.path.join(DATA_DIR, "interco_enriched.csv")
@@ -904,8 +1091,9 @@ def prepare_aom_tables(
 
     print(f"\n📄 Lecture du fichier ODS : {source_path}")
     workbook = pd.ExcelFile(source_path, engine="odf")
-    aom_sheet = find_aom_sheet(workbook.sheet_names)
-    composition_sheet = find_composition_sheet(workbook.sheet_names)
+    sheet_names = [str(name) for name in workbook.sheet_names]
+    aom_sheet = find_aom_sheet(sheet_names)
+    composition_sheet = find_composition_sheet(sheet_names)
     print(f"  Onglet AOM : {aom_sheet}")
     print(f"  Onglet composition : {composition_sheet}")
 
@@ -1027,8 +1215,8 @@ def download_decoupage_administratif_data(force_aom_download: bool = False):
     download_departements()
     download_regions()
 
-    interco_df = download_interco_list()
     members_df = download_interco_members()
+    interco_df = download_interco_list(members_df)
     enrich_interco_with_communes(interco_df, members_df)
 
     download_and_prepare_aom(force_download=force_aom_download)

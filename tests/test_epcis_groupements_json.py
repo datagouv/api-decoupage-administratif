@@ -35,7 +35,7 @@ def test_groupement_by_code(get_json):
     # Used to answer 500 (arguments passed in the wrong order).
     body = get_json(f"/groupement_collectivites_territoriales/{SMTD}?fields=population")
     assert body["code"] == SMTD
-    assert body["population"] == 221911
+    assert body["population"] == 221700  # BANATIC 2026
     assert isinstance(body["population"], int)
 
 

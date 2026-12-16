@@ -6,22 +6,28 @@ COG_URL = (
 MOUVEMENTS_URL = (
     "https://www.data.gouv.fr/api/1/datasets/r/1b96750d-08df-433b-a2d1-a8ea7545ece3"
 )
-# Lien vers un donnée 2025 mais pas de 2026 identique sur https://www.data.gouv.fr/datasets/base-nationale-sur-les-intercommunalites
-# correspondance-code-commune-siren.csv
-BANATIC_SIREN_URL = (
-    "https://www.data.gouv.fr/api/1/datasets/r/5d3cfdd0-00de-43fe-a5db-dffeacec6fc7"
-)
-# Lien vers un donnée 2025 mais pas de 2026 identique sur https://www.data.gouv.fr/datasets/base-nationale-sur-les-intercommunalites
-# perimetre-epci-a-fp.csv
-BANATIC_INTERCO_URL = (
-    "https://www.data.gouv.fr/api/1/datasets/r/6e05c448-62cc-4470-aa0f-4f31adea0bc4"
-)
+# Correspondance code commune INSEE - SIREN : document « Tables de
+# correspondance Code Siren - Code Insee - Années 2015 à 2026 » de BANATIC,
+# listé sur https://www.banatic.interieur.gouv.fr/ressources/document
+# (Banatic_SirenInsee 2015_2026.zip, un fichier Banatic_SirenInsee<année>.xlsx
+# par année). Le lien est l'identifiant du document : chaque année, prendre
+# celui du nouveau zip sur cette page et changer BANATIC_SIREN_YEAR.
+BANATIC_SIREN_URL = "https://www.banatic.interieur.gouv.fr/consultation/api/lien/telecharger/0563cd01-bc04-4241-892e-28ad6e91c6e0"
+BANATIC_SIREN_YEAR = "2026"
+# EPCI à fiscalité propre (DGCL), page « Liste et composition des EPCI à
+# fiscalité propre » :
+# https://www.collectivites-locales.gouv.fr/etudes-et-statistiques/acces-aux-statistiques-par-thematique/perimetre-des-intercommunalites/liste-et-composition-des-epci-fiscalite-propre
+# - epcicom<année>.xlsx : une ligne par commune membre (mêmes colonnes que
+#   perimetre-epci-a-fp.csv de BANATIC sur data.gouv.fr, resté en 2025) ;
+# - epcisanscom<année>.xlsx : une ligne par EPCI (liste des EPCI de l'API ; les
+#   autres groupements viennent de l'export BANATIC, INTERCO_MEMBERS_URL).
+# Les fichiers des années passées ne restent pas à la même adresse : chaque
+# année, prendre les deux liens de cette page et changer DGCL_EPCI_YEAR (les
+# onglets lus sont Epcicom<année> et Epcisanscom<année>).
+DGCL_EPCI_YEAR = "2026"
+BANATIC_INTERCO_URL = "https://www.collectivites-locales.gouv.fr/files/files/Etudes-et-statistiques/DESL/2026/EPCI/epcicom2026.xlsx"
+DGCL_EPCI_LIST_URL = "https://www.collectivites-locales.gouv.fr/files/files/Etudes-et-statistiques/DESL/2026/EPCI/epcisanscom2026.xlsx"
 LAPOSTE_URL = "https://data.laposte.fr/data-fair/api/v1/datasets/laposte-hexasmal/data-files/019HexaSmal.csv"
-# Lien vers un donnée 2025 mais pas de 2026 identique sur https://www.data.gouv.fr/datasets/base-nationale-sur-les-intercommunalites
-# liste-des-groupements-france-entiere-20250127.csv
-INTERCO_LIST_URL = (
-    "https://www.data.gouv.fr/api/1/datasets/r/25571b3e-a5ce-4567-bfb4-650504644d7b"
-)
 # Problème = export à date donc pas moyen par défaut d'être consistant...
 INTERCO_MEMBERS_URL = "https://www.banatic.interieur.gouv.fr/consultation/api/export/pregenere/telecharger/France"
 
@@ -35,12 +41,16 @@ AOM_SOURCE_URL = (
     "https://www.data.gouv.fr/api/1/datasets/r/73d0cdbb-cd5e-48df-8159-386a93d1ceae"
 )
 
+# Code officiel géographique, « Millésime 2026 : Liste des départements au
+# 01/01/2026 » (v_departement_2026.csv)
 DEPARTEMENTS_URL = (
-    "https://www.data.gouv.fr/api/1/datasets/r/54a8263d-6e2d-48d5-b214-aa17cc13f7a0"
+    "https://www.data.gouv.fr/api/1/datasets/r/e5f32177-5841-4a46-9c17-f8ff94bd38fc"
 )
 
+# Code officiel géographique, « Millésime 2026 : Liste des régions au
+# 01/01/2026 » (v_region_2026.csv)
 REGIONS_URL = (
-    "https://www.data.gouv.fr/api/1/datasets/r/2486b351-5d85-4e1a-8d12-5df082c75104"
+    "https://www.data.gouv.fr/api/1/datasets/r/f7057d4e-0078-45de-95b7-2a0ce6594807"
 )
 
 ADMIN_EXPRESS_URL = "https://data.geopf.fr/telechargement/download/ADMIN-EXPRESS/ADMIN-EXPRESS_4-0__GPKG_WGS84G_FRA_2026-01-19/ADMIN-EXPRESS_4-0__GPKG_WGS84G_FRA_2026-01-19.7z"
@@ -69,13 +79,25 @@ SOURCES = {
     "cog_mouvements": (MOUVEMENTS_URL, "cog_mouvements.csv", None),
     "cog_departements": (DEPARTEMENTS_URL, "cog_departements.csv", None),
     "cog_regions": (REGIONS_URL, "cog_regions.csv", None),
-    "banatic_siren": (BANATIC_SIREN_URL, "banatic_siren_communes.csv", None),
-    "banatic_perimetre_epci": (
-        BANATIC_INTERCO_URL,
-        "banatic_perimetre_epci_fp.csv",
+    # Le zip BANATIC (toutes les années) ; son nom dans raw/ suit
+    # BANATIC_SIREN_YEAR, pour qu'un changement d'année le télécharge de nouveau.
+    "banatic_siren": (
+        BANATIC_SIREN_URL,
+        f"banatic_siren_insee_{BANATIC_SIREN_YEAR}.zip",
         None,
     ),
-    "banatic_groupements": (INTERCO_LIST_URL, "banatic_groupements.csv", None),
+    # Noms dans raw/ selon DGCL_EPCI_YEAR : un changement d'année les
+    # télécharge de nouveau.
+    "banatic_perimetre_epci": (
+        BANATIC_INTERCO_URL,
+        f"dgcl_epcicom_{DGCL_EPCI_YEAR}.xlsx",
+        None,
+    ),
+    "dgcl_epci_list": (
+        DGCL_EPCI_LIST_URL,
+        f"dgcl_epcisanscom_{DGCL_EPCI_YEAR}.xlsx",
+        None,
+    ),
     "banatic_membres": (
         INTERCO_MEMBERS_URL,
         "banatic_membres.xlsx",

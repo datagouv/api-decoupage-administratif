@@ -25,9 +25,10 @@ Ou tout en une fois avec Docker (voir [🐳 Docker](#-docker)).
 ### Étape 0 : `0_download_raw.py` (fichiers originaux dans `raw/`)
 
 Télécharge dans `raw/` le fichier original de chaque source, tel que publié :
-COG (communes, mouvements, départements, régions), Banatic (SIREN, périmètres
-des EPCI, groupements, membres), La Poste, AOM, ADMIN EXPRESS, communes OSM des
-COM et nœuds OpenStreetMap des communes « mortes pour la France ». Les URL et
+COG (communes, mouvements, départements, régions), Banatic (SIREN, export des
+groupements et de leurs membres), DGCL (liste et composition des EPCI à
+fiscalité propre), La Poste, AOM, ADMIN EXPRESS, communes OSM des COM et nœuds
+OpenStreetMap des communes « mortes pour la France ». Les URL et
 les noms des fichiers sont dans `build_data/download_urls.py` (`SOURCES`).
 
 Les étapes 1 à 7 ne lisent les sources que dans `raw/`

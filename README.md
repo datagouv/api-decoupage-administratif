@@ -203,7 +203,8 @@ SELECT siren, nom FROM aom LIMIT 5;
 
 - **COG INSEE** : [data.gouv.fr](https://www.data.gouv.fr/datasets/code-officiel-geographique-cog/)
 - **IGN Admin Express** : [geoservices.ign.fr](https://geoservices.ign.fr/adminexpress)
-- **Banatic** : SIREN, intercommunalités, membres
+- **Banatic** : [tables SIREN - INSEE](https://www.banatic.interieur.gouv.fr/ressources/document), [export des groupements et de leurs membres](https://www.banatic.interieur.gouv.fr/export)
+- **DGCL** : [liste et composition des EPCI à fiscalité propre](https://www.collectivites-locales.gouv.fr/etudes-et-statistiques/acces-aux-statistiques-par-thematique/perimetre-des-intercommunalites/liste-et-composition-des-epci-fiscalite-propre) (EPCI de l'API et leurs communes ; fichiers annuels, liens et année dans `build_data/download_urls.py`)
 - **La Poste** : codes postaux
 - **AOM** : [liste et composition des AOM](https://www.data.gouv.fr/fr/datasets/liste-et-composition-des-autorites-organisatrices-de-la-mobilite-aom/) (fichier ODS annuel — URL à mettre à jour dans le script 1)
 
