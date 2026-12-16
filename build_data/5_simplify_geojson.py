@@ -30,6 +30,10 @@ SIMPLIFICATION_LEVELS = {
 # only with --all-levels.
 DEFAULT_LEVELS = ["5m"]
 
+# gzip level of the files written: level 6 gives the same size as 9 (default
+# of gzip.open) in less than half the time.
+GZIP_LEVEL = 6
+
 
 def simplify_geojson(input_filename, tolerance, tolerance_label):
     """Simplify a GeoJSON file with given tolerance"""
@@ -69,7 +73,9 @@ def simplify_geojson(input_filename, tolerance, tolerance_label):
         gdf.to_file(uncompress_name, driver="GeoJSON", encoding="utf-8")
         if input_path.endswith(".gz"):
             with open(uncompress_name, "rb") as orig_file:
-                with gzip.open(output_path, "wb") as zipped_file:
+                with gzip.open(
+                    output_path, "wb", compresslevel=GZIP_LEVEL
+                ) as zipped_file:
                     zipped_file.writelines(orig_file)
             Path(uncompress_name).unlink(missing_ok=True)
 
@@ -241,7 +247,9 @@ def simplify_communes_arm_geojson(
         gdf_arm_updated.to_file(uncompress_name_arm, driver="GeoJSON", encoding="utf-8")
         if input_path_communes.endswith(".gz"):
             with open(uncompress_name_arm, "rb") as orig_file:
-                with gzip.open(output_path_arm, "wb") as zipped_file:
+                with gzip.open(
+                    output_path_arm, "wb", compresslevel=GZIP_LEVEL
+                ) as zipped_file:
                     zipped_file.writelines(orig_file)
             Path(uncompress_name_arm).unlink(missing_ok=True)
 
@@ -253,7 +261,9 @@ def simplify_communes_arm_geojson(
         )
         if input_path_communes.endswith(".gz"):
             with open(uncompress_name_communes, "rb") as orig_file:
-                with gzip.open(output_path_communes, "wb") as zipped_file:
+                with gzip.open(
+                    output_path_communes, "wb", compresslevel=GZIP_LEVEL
+                ) as zipped_file:
                     zipped_file.writelines(orig_file)
             Path(uncompress_name_communes).unlink(missing_ok=True)
 

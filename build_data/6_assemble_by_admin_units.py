@@ -5,8 +5,8 @@ import sys
 
 import geopandas as gpd
 import pandas as pd
+import shapely
 from shapely.geometry import mapping
-from shapely.ops import unary_union
 
 # Paths
 DATA_DIR = "data"
@@ -21,6 +21,34 @@ SIMPLIFICATION_LEVELS_TITLES = [
 # Step 7 (and so the API) only reads the 5m files: the other levels are made
 # only with --all-levels (step 5 must have made them with --all-levels too).
 DEFAULT_LEVELS = ["5m"]
+
+# gzip level of the files written: level 6 gives the same size as 9 (default
+# of gzip.open); writing takes about a third less time (JSON encoding is most
+# of the rest).
+GZIP_LEVEL = 6
+
+# Unions that fell back to unary_union (see union_communes)
+union_fallbacks: list[str] = []
+
+
+def union_communes(geometries, label):
+    """Union of commune polygons of one simplification level.
+
+    Step 5 simplifies the communes as a coverage (simplify_coverage): they share
+    their edges exactly and don't overlap. coverage_union_all merges such
+    polygons about 10 times faster than unary_union, with the same result. It
+    is undefined when the polygons overlap: when its result isn't valid, or its
+    area isn't the sum of the areas of the polygons, unary_union is used.
+    The same polygon given twice is used once."""
+    geometries = list({id(geom): geom for geom in geometries}.values())
+    merged = shapely.coverage_union_all(geometries)
+    expected = sum(shapely.area(geom) for geom in geometries)
+    if shapely.is_valid(merged) and abs(shapely.area(merged) - expected) <= (
+        1e-9 * expected
+    ):
+        return merged
+    union_fallbacks.append(label)
+    return shapely.unary_union(geometries)
 
 
 def generate_departements_geojson(communes_file_name, tolerance_label):
@@ -74,7 +102,7 @@ def generate_departements_geojson(communes_file_name, tolerance_label):
             continue
 
         # Merge all geometries
-        merged_geom = unary_union(communes_dep.geometry.values)
+        merged_geom = union_communes(communes_dep.geometry.values, dep_code)
 
         # Create feature
         feature = {
@@ -95,7 +123,7 @@ def generate_departements_geojson(communes_file_name, tolerance_label):
 
     # Save to file
     print(f"\n💾 Saving to {output_path}...")
-    with gzip.open(output_path, "wt", encoding="UTF-8") as f:
+    with gzip.open(output_path, "wt", encoding="UTF-8", compresslevel=GZIP_LEVEL) as f:
         json.dump(geojson, f, ensure_ascii=False)
 
     file_size = os.path.getsize(output_path) / (1024 * 1024)
@@ -154,7 +182,7 @@ def generate_regions_geojson(communes_file_name, tolerance_label):
             continue
 
         # Merge all geometries
-        merged_geom = unary_union(communes_reg.geometry.values)
+        merged_geom = union_communes(communes_reg.geometry.values, reg_code)
 
         # Create feature
         feature = {
@@ -176,7 +204,7 @@ def generate_regions_geojson(communes_file_name, tolerance_label):
     # Save to file
     print(f"\n💾 Saving to {output_path}...")
 
-    with gzip.open(output_path, "wt", encoding="UTF-8") as f:
+    with gzip.open(output_path, "wt", encoding="UTF-8", compresslevel=GZIP_LEVEL) as f:
         json.dump(geojson, f, ensure_ascii=False)
 
     file_size = os.path.getsize(output_path) / (1024 * 1024)
@@ -263,7 +291,7 @@ def generate_interco_geojson(communes_file_name, tolerance_label):
                 continue
 
             # Merge geometries
-            merged_geom = unary_union(geometries)
+            merged_geom = union_communes(geometries, interco_row.get("nn_siren"))
 
             # Create properties (exclude communes_code, communes_siren from output)
             properties = interco_row.drop(
@@ -299,7 +327,7 @@ def generate_interco_geojson(communes_file_name, tolerance_label):
 
     # Save to file
     print(f"\n💾 Saving to {output_path}...")
-    with gzip.open(output_path, "wt", encoding="UTF-8") as f:
+    with gzip.open(output_path, "wt", encoding="UTF-8", compresslevel=GZIP_LEVEL) as f:
         json.dump(geojson, f, ensure_ascii=False)
 
     file_size = os.path.getsize(output_path) / (1024 * 1024)
@@ -308,7 +336,7 @@ def generate_interco_geojson(communes_file_name, tolerance_label):
 
     # Generate separate GeoJSON by nature_juridique
     print("\n🔄 Generating GeoJSON by nature juridique...")
-    generate_interco_by_nature(df_interco, commune_geoms, tolerance_label)
+    generate_interco_by_nature(df_interco, interco_features, tolerance_label)
 
     return True
 
@@ -391,7 +419,7 @@ def generate_aom_geojson(communes_file_name, tolerance_label):
             continue
 
         try:
-            merged_geom = unary_union(geometries)
+            merged_geom = union_communes(geometries, siren_aom)
             properties = {
                 "siren": siren_aom,
                 "nom": aom_names.get(siren_aom),
@@ -416,7 +444,7 @@ def generate_aom_geojson(communes_file_name, tolerance_label):
 
     geojson = {"type": "FeatureCollection", "features": aom_features}
     print(f"\n💾 Saving to {output_path}...")
-    with gzip.open(output_path, "wt", encoding="UTF-8") as f:
+    with gzip.open(output_path, "wt", encoding="UTF-8", compresslevel=GZIP_LEVEL) as f:
         json.dump(geojson, f, ensure_ascii=False)
 
     file_size = os.path.getsize(output_path) / (1024 * 1024)
@@ -425,8 +453,9 @@ def generate_aom_geojson(communes_file_name, tolerance_label):
     return True
 
 
-def generate_interco_by_nature(df_interco, commune_geoms, tolerance_label):
-    """Generate separate GeoJSON files for each nature_juridique"""
+def generate_interco_by_nature(df_interco, interco_features, tolerance_label):
+    """Generate separate GeoJSON files for each nature_juridique, from the
+    features of intercommunalites_<level> (unions already computed)"""
 
     # Get unique nature_juridique values
     natures = df_interco["nature_juridique"].dropna().unique()
@@ -447,61 +476,19 @@ def generate_interco_by_nature(df_interco, commune_geoms, tolerance_label):
         df_filtered = df_interco[df_interco["nature_juridique"] == nature]
         print(f"    {len(df_filtered)} intercommunalités")
 
-        # Process each intercommunalité
-        features = []
-        processed = 0
-        skipped = 0
-
-        for idx, interco_row in df_filtered.iterrows():
-            communes_code_json = interco_row.get("communes_code")
-
-            if pd.isna(communes_code_json) or not communes_code_json:
-                skipped += 1
-                continue
-
-            try:
-                communes_codes = json.loads(communes_code_json)
-
-                if not communes_codes:
-                    skipped += 1
-                    continue
-
-                # Collect geometries
-                geometries = []
-                for code in communes_codes:
-                    if code in commune_geoms:
-                        geometries.append(commune_geoms[code])
-
-                if not geometries:
-                    skipped += 1
-                    continue
-
-                # Merge geometries
-                merged_geom = unary_union(geometries)
-
-                # Create properties
-                properties = interco_row.drop(
-                    ["communes_code", "communes_siren", "membres_siren"]
-                ).to_dict()
-
-                # Create feature
-                feature = {
-                    "type": "Feature",
-                    "properties": properties,
-                    "geometry": mapping(merged_geom),
-                }
-                features.append(feature)
-                processed += 1
-
-            except Exception:
-                skipped += 1
-                continue
+        features = [
+            feature
+            for feature in interco_features
+            if feature["properties"]["nature_juridique"] == nature
+        ]
 
         # Create FeatureCollection
         geojson = {"type": "FeatureCollection", "features": features}
 
         # Save to file
-        with gzip.open(output_path, "wt", encoding="UTF-8") as f:
+        with gzip.open(
+            output_path, "wt", encoding="UTF-8", compresslevel=GZIP_LEVEL
+        ) as f:
             json.dump(geojson, f, ensure_ascii=False)
 
         file_size = os.path.getsize(output_path) / (1024 * 1024)
@@ -584,6 +571,11 @@ if __name__ == "__main__":
             for tolerance_label in levels:
                 print(f"  ✓ aom_{tolerance_label}.geojson.gz")
 
+        if union_fallbacks:
+            print(
+                f"\n⚠️  {len(union_fallbacks)} unions with unary_union (polygons "
+                f"overlapping): {', '.join(map(str, union_fallbacks[:20]))}"
+            )
         print("\n🎉 All done!")
         sys.exit(0)
 
