@@ -44,7 +44,7 @@ python3 build_data/3_convert_admin_express_into_geojson.py
 # 6. Assemble communes from sources AdminExpress and OSM, generate data for mairies
 python3 build_data/4_assemble_communes_and_mairies_from_source.py
 
-# 7. Simplifier les GeoJSON des communes, des arrondissements municpaux et des communes déléguées et associées, (5m, 10m, 100m, 1000m)
+# 7. Simplifier les GeoJSON des communes, des arrondissements municpaux et des communes déléguées et associées, à 5m (--all-levels : aussi 10m, 100m, 1000m)
 python3 build_data/5_simplify_geojson.py
 
 # 8. Assembler les unités administratives supérieures depuis les données simplifiées des communes (régions, départements, intercommunalités, AOM)

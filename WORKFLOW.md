@@ -12,7 +12,7 @@ python3 build_data/1_download_decoupage_administratif_data.py   # ① Données t
 python3 build_data/2_download_geometries_ign.py                 # ② ADMIN EXPRESS (IGN) + communes OSM → sources/
 python3 build_data/3_convert_admin_express_into_geojson.py      # ③ GPKG → GeoJSON
 python3 build_data/4_assemble_communes_and_mairies_from_source.py  # ④ Communes complètes, mairies, arrondissements
-python3 build_data/5_simplify_geojson.py                        # ⑤ Simplification 5m / 10m / 100m / 1000m
+python3 build_data/5_simplify_geojson.py                        # ⑤ Simplification 5m (--all-levels : + 10m / 100m / 1000m)
 python3 build_data/6_assemble_by_admin_units.py                 # ⑥ Départements, régions, intercos, AOM par union
 python3 build_data/7_load_into_spatialite.py                    # ⑦ Chargement dans data/apigeo.db (SpatiaLite)
 uvicorn app.main:app --reload                                   # ⑧ API (développement)
@@ -127,16 +127,19 @@ Convertit des couches du GeoPackage en GeoJSON compressés dans `data/` :
 
 ### Étape 5 : `5_simplify_geojson.py`
 
-Produit des variantes simplifiées (Douglas-Peucker, Shapely) à 5m, 10m, 100m et
-1000m, par exemple `communes_5m.geojson.gz`, `arrondissements_5m.geojson.gz`,
-`communes-deleguees-et-associees_5m.geojson.gz`.
+Produit des variantes simplifiées (Douglas-Peucker, Shapely) à 5m :
+`communes_5m.geojson.gz`, `arrondissements_5m.geojson.gz`,
+`communes-deleguees-et-associees_5m.geojson.gz`. L’étape 7, donc l’API, ne lit
+que ce niveau. `--all-levels` produit aussi les niveaux 10m, 100m et 1000m
+(`communes_10m.geojson.gz`…), qui ne servent pas à la base.
 
 ---
 
 ### Étape 6 : `6_assemble_by_admin_units.py`
 
-**Agrège** les géométries des communes simplifiées par union des membres, pour
-chaque niveau de simplification :
+**Agrège** les géométries des communes simplifiées par union des membres, au
+niveau 5m (avec `--all-levels`, aussi aux niveaux 10m, 100m et 1000m, que
+l’étape 5 doit avoir produits avec `--all-levels`) :
 - `departements_<niveau>.geojson.gz`, `regions_<niveau>.geojson.gz`
 - `intercommunalites_<niveau>.geojson.gz`, et par nature juridique
   (`intercommunalites_ca_…`, `_cc_…`, `_cu_…`, `_ept_…`, `_met69_…`…)

@@ -18,6 +18,10 @@ SIMPLIFICATION_LEVELS_TITLES = [
     "1000m",
 ]
 
+# Step 7 (and so the API) only reads the 5m files: the other levels are made
+# only with --all-levels (step 5 must have made them with --all-levels too).
+DEFAULT_LEVELS = ["5m"]
+
 
 def generate_departements_geojson(communes_file_name, tolerance_label):
     """Generate GeoJSON for départements by merging commune geometries"""
@@ -510,7 +514,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(
         description="Generate aggregated GeoJSON (departements, regions, intercommunalites)"
     )
+    parser.add_argument(
+        "--all-levels",
+        action="store_true",
+        help="Also make the 10m, 100m and 1000m levels (step 7 only reads 5m)",
+    )
     args = parser.parse_args()
+    levels = SIMPLIFICATION_LEVELS_TITLES if args.all_levels else DEFAULT_LEVELS
 
     # Default: convert all shapefiles, then generate aggregated GeoJSON
     try:
@@ -524,7 +534,7 @@ if __name__ == "__main__":
                 generate_departements_geojson(
                     f"communes_{tolerance_label}.geojson.gz", tolerance_label
                 )
-                for tolerance_label in SIMPLIFICATION_LEVELS_TITLES
+                for tolerance_label in levels
             ]
         )
         success_reg = all(
@@ -532,7 +542,7 @@ if __name__ == "__main__":
                 generate_regions_geojson(
                     f"communes_{tolerance_label}.geojson.gz", tolerance_label
                 )
-                for tolerance_label in SIMPLIFICATION_LEVELS_TITLES
+                for tolerance_label in levels
             ]
         )
         success_interco = all(
@@ -540,7 +550,7 @@ if __name__ == "__main__":
                 generate_interco_geojson(
                     f"communes_{tolerance_label}.geojson.gz", tolerance_label
                 )
-                for tolerance_label in SIMPLIFICATION_LEVELS_TITLES
+                for tolerance_label in levels
             ]
         )
         success_aom = all(
@@ -548,7 +558,7 @@ if __name__ == "__main__":
                 generate_aom_geojson(
                     f"communes_{tolerance_label}.geojson.gz", tolerance_label
                 )
-                for tolerance_label in SIMPLIFICATION_LEVELS_TITLES
+                for tolerance_label in levels
             ]
         )
 
@@ -559,19 +569,19 @@ if __name__ == "__main__":
 
         print("\n📦 Aggregated GeoJSON generated:")
         if success_dep:
-            for tolerance_label in SIMPLIFICATION_LEVELS_TITLES:
+            for tolerance_label in levels:
                 print(f"  ✓ departements_{tolerance_label}.geojson.gz")
         if success_reg:
-            for tolerance_label in SIMPLIFICATION_LEVELS_TITLES:
+            for tolerance_label in levels:
                 print(f"  ✓ regions_{tolerance_label}.geojson.gz")
         if success_interco:
-            for tolerance_label in SIMPLIFICATION_LEVELS_TITLES:
+            for tolerance_label in levels:
                 print(f"  ✓ intercommunalites_{tolerance_label}.geojson.gz")
             print(
-                f"  ✓ intercommunalites_*.geojson.gz (by nature juridique) for levels {', '.join(SIMPLIFICATION_LEVELS_TITLES)}"
+                f"  ✓ intercommunalites_*.geojson.gz (by nature juridique) for levels {', '.join(levels)}"
             )
         if success_aom:
-            for tolerance_label in SIMPLIFICATION_LEVELS_TITLES:
+            for tolerance_label in levels:
                 print(f"  ✓ aom_{tolerance_label}.geojson.gz")
 
         print("\n🎉 All done!")

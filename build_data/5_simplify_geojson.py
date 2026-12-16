@@ -26,6 +26,10 @@ SIMPLIFICATION_LEVELS = {
     "1000m": 0.009,  # ~1000 meters
 }
 
+# Step 7 (and so the API) only reads the 5m files: the other levels are made
+# only with --all-levels.
+DEFAULT_LEVELS = ["5m"]
+
 
 def simplify_geojson(input_filename, tolerance, tolerance_label):
     """Simplify a GeoJSON file with given tolerance"""
@@ -307,8 +311,10 @@ def simplify_communes_arm_geojson(
         return None
 
 
-def simplify_all_geojson():
-    """Simplify all GeoJSON files at all tolerance levels"""
+def simplify_all_geojson(levels):
+    """Simplify all GeoJSON files at the given levels (names of
+    SIMPLIFICATION_LEVELS)"""
+    levels = {k: v for k, v in SIMPLIFICATION_LEVELS.items() if k in levels}
 
     print("=" * 70)
     print("GEOJSON SIMPLIFICATION")
@@ -317,11 +323,11 @@ def simplify_all_geojson():
     # Get all GeoJSON files
 
     print("\n📋 Will simplify 3 GeoJSON files")
-    print(f"🎯 Simplification levels: {', '.join(SIMPLIFICATION_LEVELS.keys())}")
+    print(f"🎯 Simplification levels: {', '.join(levels)}")
 
     # Statistics
     total_files = 3
-    total_levels = len(SIMPLIFICATION_LEVELS)
+    total_levels = len(levels)
     total_operations = total_files * total_levels
     completed = 0
     failed = 0
@@ -338,7 +344,7 @@ def simplify_all_geojson():
     file_results = {"filename": filename, "levels": {}}
 
     # Apply each simplification level
-    for level_name, tolerance in SIMPLIFICATION_LEVELS.items():
+    for level_name, tolerance in levels.items():
         result = simplify_geojson(filename, tolerance, level_name)
 
         if result:
@@ -354,7 +360,7 @@ def simplify_all_geojson():
     # Apply each simplification level
     file_results_arm = {"filename": "arrondissements.geojson.gz", "levels": {}}
     file_results_communes = {"filename": "communes.geojson.gz", "levels": {}}
-    for level_name, tolerance in SIMPLIFICATION_LEVELS.items():
+    for level_name, tolerance in levels.items():
         results = simplify_communes_arm_geojson(
             "communes.geojson.gz", "arrondissements.geojson.gz", tolerance, level_name
         )
@@ -387,13 +393,13 @@ def simplify_all_geojson():
         print(f"  ❌ Failed: {failed}/{total_operations}")
 
     print("\n📁 Generated files by simplification level:")
-    for level_name in SIMPLIFICATION_LEVELS.keys():
+    for level_name in levels:
         count = sum(1 for r in results_summary if level_name in r["levels"])
         print(f"  {level_name:>6}: {count} files")
 
     # Show average size reduction
     print("\n📉 Average size reduction by level:")
-    for level_name in SIMPLIFICATION_LEVELS.keys():
+    for level_name in levels:
         reductions = [
             r["levels"][level_name]["reduction_percent"]
             for r in results_summary
@@ -526,9 +532,10 @@ if __name__ == "__main__":
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  %(prog)s                                    # Simplify all GeoJSON files
+  %(prog)s                                    # Simplify all GeoJSON files (5m only)
+  %(prog)s --all-levels                       # Same, at 5m, 10m, 100m and 1000m
   %(prog)s --list                             # List available files
-  %(prog)s --file communes.geojson            # Simplify only communes
+  %(prog)s --file communes.geojson            # Simplify only communes (5m only)
   %(prog)s --file communes.geojson --levels 5m 10m  # Only 5m and 10m levels
         """,
     )
@@ -541,10 +548,19 @@ Examples:
         "--levels",
         nargs="+",
         choices=list(SIMPLIFICATION_LEVELS.keys()),
-        help="Simplification levels to apply (default: all)",
+        help=(
+            "Simplification levels to apply with --file "
+            "(default: 5m, or all with --all-levels)"
+        ),
+    )
+    parser.add_argument(
+        "--all-levels",
+        action="store_true",
+        help="Also make the 10m, 100m and 1000m levels (step 7 only reads 5m)",
     )
 
     args = parser.parse_args()
+    all_levels = list(SIMPLIFICATION_LEVELS) if args.all_levels else DEFAULT_LEVELS
 
     try:
         if args.list:
@@ -553,15 +569,15 @@ Examples:
 
         if args.file:
             # Simplify a single file
-            success = simplify_single_file(args.file, args.levels)
+            success = simplify_single_file(args.file, args.levels or all_levels)
             sys.exit(0 if success else 1)
         else:
             # Simplify all files (but only with specified levels if given)
             if args.levels:
                 print("⚠️  --levels option is only used with --file")
-                print("   Simplifying all files with all levels...\n")
+                print(f"   Simplifying all files at {', '.join(all_levels)}...\n")
 
-            success = simplify_all_geojson()
+            success = simplify_all_geojson(all_levels)
             sys.exit(0 if success else 1)
 
     except KeyboardInterrupt:
