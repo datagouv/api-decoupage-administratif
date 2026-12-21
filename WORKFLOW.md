@@ -136,6 +136,9 @@ Convertit des couches du GeoPackage en GeoJSON compressés dans `data/` :
   leur contour (`representative_point`, type `centre`) ;
 - `arrondissements.geojson.gz` : arrondissements avec les colonnes harmonisées.
 
+Les trois fichiers sont écrits directement en gzip (module `gzip` de Python,
+entité par entité), sans fichier GeoJSON non compressé sur le disque.
+
 ---
 
 ### Étape 5 : `5_simplify_geojson.py`
