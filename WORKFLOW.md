@@ -27,9 +27,8 @@ Ou tout en une fois avec Docker (voir [🐳 Docker](#-docker)).
 Télécharge dans `raw/` le fichier original de chaque source, tel que publié :
 COG (communes, mouvements, départements, régions), Banatic (SIREN, export des
 groupements et de leurs membres), DGCL (liste et composition des EPCI à
-fiscalité propre), La Poste, AOM, ADMIN EXPRESS, communes OSM des COM et nœuds
-OpenStreetMap des communes « mortes pour la France ». Les URL et
-les noms des fichiers sont dans `build_data/download_urls.py` (`SOURCES`).
+fiscalité propre), La Poste, AOM, ADMIN EXPRESS et communes OSM des COM. Les
+URL et les noms des fichiers sont dans `build_data/download_urls.py` (`SOURCES`).
 
 Les étapes 1 à 7 ne lisent les sources que dans `raw/`
 (`build_data/raw_sources.py`). Avec un `raw/` complet, le build se refait sans
@@ -116,11 +115,11 @@ Convertit des couches du GeoPackage en GeoJSON compressés dans `data/` :
 
 ### Étape 4 : `4_assemble_communes_and_mairies_from_source.py`
 
-- `communes.geojson.gz` : communes ADMIN EXPRESS complétées par les sources OSM
-  (collectivités d’outre-mer, communes « mortes pour la France ») ;
-- mairies : points mairie, dont ceux des communes « mortes pour la France »
-  lus dans les réponses de l’API OpenStreetMap gardées dans
-  `raw/osm_node_<id>.xml` (étape 0) ;
+- `communes.geojson.gz` : communes ADMIN EXPRESS complétées par les communes
+  OSM des collectivités d’outre-mer ;
+- mairies : chefs-lieux ADMIN EXPRESS ; pour les communes OSM des COM et les 6
+  communes « mortes pour la France » (sans chef-lieu), un point intérieur de
+  leur contour (`representative_point`, type `centre`) ;
 - `arrondissements.geojson.gz` : arrondissements avec les colonnes harmonisées.
 
 ---
@@ -224,7 +223,7 @@ uvicorn app.main:app --reload
 ```
 
 - `requirements.txt` : construction de la base (pandas, geopandas, fiona,
-  py7zr, lxml…), l’API et `fastapi-sqlalchemy-monitor` (option de diagnostic
+  py7zr…), l’API et `fastapi-sqlalchemy-monitor` (option de diagnostic
   `SQLALCHEMY_MONITOR_GLOBAL`).
 - `requirements-api.txt` : l’API seule (image Docker de l’API).
 - `requirements-dev.txt` : tests et outils (pytest, pre-commit…), non verrouillé.

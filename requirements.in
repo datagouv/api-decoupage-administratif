@@ -11,7 +11,6 @@ geopandas>=0.14.0
 fiona>=1.9.0
 openpyxl>=3.1.0
 odfpy>=1.4.1
-lxml>=6.1.1
 py7zr
 
 # Diagnostic (SQLALCHEMY_MONITOR_GLOBAL), absent de l'image de l'API

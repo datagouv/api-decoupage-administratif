@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """
-Script to assemble AdminExpress sources with some OSM sources for missing data due to COM not available or mairies "mortes pour la France"
+Script to assemble AdminExpress sources with the OSM communes of the COM (missing from AdminExpress) and to build the mairies layer
 """
 
 import gzip
-import json
 import os
 import sys
 from pathlib import Path
@@ -12,9 +11,6 @@ from pathlib import Path
 import geopandas as gpd
 import numpy as np
 import pandas as pd
-from download_urls import COMMUNES_MORTES
-from lxml import etree
-from raw_sources import raw_path
 
 # Paths
 DATA_DIR = "data"
@@ -24,6 +20,17 @@ GPKG_NAME = "admin_express.gpkg"
 COMMUNES_NOT_IN_ADMIN_EXPRESS = "osm-communes-com-without-admin-express.shp"
 
 INFOS_FOR_REGIONS_DEPTS_COM = "assets/collectivites-outremer.csv"
+
+# Communes « mortes pour la France » (Meuse) : pas de chef-lieu dans ADMIN
+# EXPRESS, leur point de mairie est un point intérieur de leur contour.
+COMMUNES_MORTES = [
+    "55039",  # Beaumont-en-Verdunois
+    "55050",  # Bezonvaux
+    "55139",  # Cumières-le-Mort-Homme
+    "55189",  # Fleury-devant-Douaumont
+    "55239",  # Haumont-près-Samogneux
+    "55307",  # Louvemont-Côte-du-Poivre
+]
 
 
 CHEF_LIEUX = {
@@ -284,38 +291,21 @@ def merge_communes():
     Path(uncompress_output).unlink(missing_ok=True)
 
 
-def query_openstreetmap_node(node_osm_id):
-    """XML of the OSM node, as answered by the API (raw/osm_node_<id>.xml)."""
-    return raw_path(f"osm_node_{node_osm_id}").read_bytes()
-
-
-def build_communes_mortes():
-    features = []
-
-    for insee, nom, osm_id in COMMUNES_MORTES:
-        root = etree.fromstring(query_openstreetmap_node(osm_id))
-        node = root.find("node")
-        lon, lat = float(node.attrib["lon"]), float(node.attrib["lat"])
-
-        features.append(
-            {
-                "type": "Feature",
-                "properties": {
-                    "code_insee": insee,
-                    "nom": nom,
-                    "type": "memorial",
-                },
-                "geometry": {
-                    "type": "Point",
-                    "coordinates": [lon, lat],
-                },
-            }
-        )
-
-    return {
-        "type": "FeatureCollection",
-        "features": features,
-    }
+def read_communes_mortes(gpkg):
+    """Points of the communes « mortes pour la France »: a point inside their
+    ADMIN EXPRESS polygon (representative_point, as for the COM)."""
+    codes = ", ".join(f"'{code}'" for code in COMMUNES_MORTES)
+    gdf = gpd.read_file(
+        f"{gpkg}",
+        sql=f"""SELECT nom_officiel AS nom, 'centre' AS type, code_insee, geometrie
+        FROM commune WHERE code_insee IN ({codes})""",
+        engine="pyogrio",
+    )
+    missing = set(COMMUNES_MORTES) - set(gdf["code_insee"])
+    if missing:
+        raise ValueError(f"Communes mortes pour la France missing: {sorted(missing)}")
+    gdf.geometry = gdf.geometry.representative_point()
+    return gdf
 
 
 def process_mairies():
@@ -337,11 +327,7 @@ def process_mairies():
     )
     gdf_osm.geometry = gdf_osm.geometry.representative_point()
 
-    # Rebuilt from raw/ at each run (GeoJSON, despite the .osm name).
-    memorials_path = Path(SOURCE_DIR) / "communes_mortes_pour_la_france.osm"
-    memorials_path.write_text(json.dumps(build_communes_mortes()))
-
-    gdf_mortes_pour_la_france = gpd.read_file(memorials_path)
+    gdf_mortes_pour_la_france = read_communes_mortes(gpkg)
 
     result = {
         "type": "FeatureCollection",
@@ -365,6 +351,9 @@ def process_mairies():
         .rename(columns={"code_insee": "commune"})
         .sort_values(by=["commune"])
     )
+    expected = len(concatenated) + len(gdf_osm) + len(COMMUNES_MORTES)
+    if len(all_mairies) != expected:
+        raise ValueError(f"{len(all_mairies)} mairies instead of {expected}")
     mairies_output_path = os.path.join(DATA_DIR, "mairies.geojson")
     all_mairies.to_file(mairies_output_path, driver="GeoJSON", encoding="utf-8")
     with open(mairies_output_path, "rb") as orig_file:

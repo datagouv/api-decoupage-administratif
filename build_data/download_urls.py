@@ -56,19 +56,6 @@ REGIONS_URL = (
 ADMIN_EXPRESS_URL = "https://data.geopf.fr/telechargement/download/ADMIN-EXPRESS/ADMIN-EXPRESS_4-0__GPKG_WGS84G_FRA_2026-01-19/ADMIN-EXPRESS_4-0__GPKG_WGS84G_FRA_2026-01-19.7z"
 OSM_COMMUNES_COM_COMMUNES_NOT_IN_ADMIN_EXPRESS_URL = "https://contours-administratifs.s3.rbx.io.cloud.ovh.net/2026/shp/osm-communes-com-without-admin-express.zip"
 
-# Nœud OpenStreetMap (XML de l'API 0.6) des communes « mortes pour la France ».
-OSM_NODE_URL = "https://www.openstreetmap.org/api/0.6/node/{osm_id}"
-
-# Communes « mortes pour la France » : (code INSEE, nom, nœud OSM du mémorial).
-COMMUNES_MORTES = [
-    ("55039", "Beaumont-en-Verdunois", 4735299808),
-    ("55050", "Bezonvaux", 1300835620),
-    ("55139", "Cumières-le-Mort-Homme", 1708015706),
-    ("55189", "Fleury-devant-Douaumont", 915457748),
-    ("55239", "Haumont-près-Samogneux", 1300745684),
-    ("55307", "Louvemont-Côte-du-Poivre", 1300745706),
-]
-
 # Sources, par nom : (URL, fichier dans raw/, ancien emplacement éventuel).
 # Le fichier dans raw/ est l'original tel que téléchargé. L'ancien
 # emplacement est celui où les versions précédentes du build gardaient ce
@@ -115,12 +102,4 @@ SOURCES = {
         OSM_COMMUNES_COM_COMMUNES_NOT_IN_ADMIN_EXPRESS_URL.split("/")[-1],
         "sources/" + OSM_COMMUNES_COM_COMMUNES_NOT_IN_ADMIN_EXPRESS_URL.split("/")[-1],
     ),
-    **{
-        f"osm_node_{osm_id}": (
-            OSM_NODE_URL.format(osm_id=osm_id),
-            f"osm_node_{osm_id}.xml",
-            None,
-        )
-        for _, _, osm_id in COMMUNES_MORTES
-    },
 }
