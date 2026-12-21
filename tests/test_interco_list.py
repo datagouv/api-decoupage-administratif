@@ -33,8 +33,8 @@ DGCL_ROWS = [
 @pytest.fixture
 def step1(monkeypatch):
     monkeypatch.syspath_prepend(str(BUILD_DATA))
-    sys.modules.pop("1_download_decoupage_administratif_data", None)
-    return importlib.import_module("1_download_decoupage_administratif_data")
+    sys.modules.pop("1_prepare_decoupage_administratif_data", None)
+    return importlib.import_module("1_prepare_decoupage_administratif_data")
 
 
 @pytest.fixture

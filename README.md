@@ -33,10 +33,10 @@ uv pip install --require-hashes -r requirements.txt
 python3 build_data/0_download_raw.py
 
 # 3. Préparer les données administratives (COG, Banatic, AOM, intercos…) depuis raw/
-python3 build_data/1_download_decoupage_administratif_data.py
+python3 build_data/1_prepare_decoupage_administratif_data.py
 
 # 4. Extraire les géométries IGN et OSM pour les COM (collectivités d'Outre Mer)
-python3 build_data/2_download_geometries_ign.py
+python3 build_data/2_extract_geometry_archives.py
 
 # 5. Convertir depuis les GPKG en GeoJSON depuis Admin Express (commune, arrondissement_municipal, commune_associee_ou_deleguee, collectivite_territoriale")
 python3 build_data/3_convert_admin_express_into_geojson.py
@@ -44,7 +44,7 @@ python3 build_data/3_convert_admin_express_into_geojson.py
 # 6. Assemble communes from sources AdminExpress and OSM, generate data for mairies
 python3 build_data/4_assemble_communes_and_mairies_from_source.py
 
-# 7. Simplifier les GeoJSON des communes, des arrondissements municpaux et des communes déléguées et associées, (5m, 10m, 100m, 1000m)
+# 7. Simplifier les GeoJSON des communes, des arrondissements municpaux et des communes déléguées et associées, à 5m (--all-levels : aussi 10m, 100m, 1000m)
 python3 build_data/5_simplify_geojson.py
 
 # 8. Assembler les unités administratives supérieures depuis les données simplifiées des communes (régions, départements, intercommunalités, AOM)
@@ -64,8 +64,8 @@ L'API est accessible sur **http://localhost:8000**
 ```bash
 # Préparer les données (une fois, en local)
 python3 build_data/0_download_raw.py
-python3 build_data/1_download_decoupage_administratif_data.py
-python3 build_data/2_download_geometries_ign.py
+python3 build_data/1_prepare_decoupage_administratif_data.py
+python3 build_data/2_extract_geometry_archives.py
 python3 build_data/3_convert_admin_express_into_geojson.py
 python3 build_data/4_assemble_communes_and_mairies_from_source.py
 python3 build_data/5_simplify_geojson.py
@@ -147,8 +147,8 @@ apigeo2/
 │   └── apigeo.db                 # Base SQLite
 ├── raw/                          # Fichiers originaux des sources (0_download_raw.py, manifest.json)
 ├── sources/                      # Géométries IGN et OSM extraites
-├── 1_download_decoupage_administratif_data.py
-├── 2_download_geometries_ign.py
+├── 1_prepare_decoupage_administratif_data.py
+├── 2_extract_geometry_archives.py
 ├── 3_convert_shape_into_geojson.py
 ├── 4_simplify_geojson.py
 ├── 5_load_into_spatialite.py
@@ -224,8 +224,8 @@ python3 build_data/7_load_into_spatialite.py
 ```bash
 python3 build_data/reset_database.py
 python3 build_data/0_download_raw.py
-python3 build_data/1_download_decoupage_administratif_data.py
-python3 build_data/2_download_geometries_ign.py
+python3 build_data/1_prepare_decoupage_administratif_data.py
+python3 build_data/2_extract_geometry_archives.py
 python3 build_data/3_convert_admin_express_into_geojson.py
 python3 build_data/4_assemble_communes_and_mairies_from_source.py
 python3 build_data/5_simplify_geojson.py

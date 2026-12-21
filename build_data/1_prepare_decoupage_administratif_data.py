@@ -1209,7 +1209,7 @@ def download_and_prepare_aom(
     return aom_df, composition_df
 
 
-def download_decoupage_administratif_data(force_aom_download: bool = False):
+def prepare_decoupage_administratif_data(force_aom_download: bool = False):
     """Exécute l'ensemble des lectures (raw/) et préparations."""
     download_and_filter_communes()
     download_departements()
@@ -1223,7 +1223,7 @@ def download_decoupage_administratif_data(force_aom_download: bool = False):
 
 
 if __name__ == "__main__":
-    download_decoupage_administratif_data()
+    prepare_decoupage_administratif_data()
 
     print("\n" + "=" * 80)
     print("✅ ALL DATA PREPARED!")
@@ -1236,7 +1236,7 @@ if __name__ == "__main__":
     print("  ✓ Intercommunalités (avec communes résolues)")
     print("  ✓ AOM (aom.csv, aom_commune.csv)")
     print("\nNext steps:")
-    print("  1. python3 2_download_geometries_ign.py")
+    print("  1. python3 2_extract_geometry_archives.py")
     print("  2. python3 3_convert_admin_express_into_geojson.py")
     print("  3. python3 4_assemble_communes_and_mairies_from_source.py")
     print("  4. python3 5_simplify_geojson.py")

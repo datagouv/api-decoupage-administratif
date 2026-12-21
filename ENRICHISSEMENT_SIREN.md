@@ -8,7 +8,7 @@ Le **SIREN** (Système d'Identification du Répertoire des Entreprises) est un i
 
 ## 📊 Données enrichies
 
-Le script `1_download_decoupage_administratif_data.py` télécharge **deux sources** :
+Le script `1_prepare_decoupage_administratif_data.py` lit dans `raw/` **deux sources** :
 
 1. **COG (Code Officiel Géographique)** - INSEE
    - Codes INSEE, noms, types, etc.
@@ -105,7 +105,7 @@ Pour régénérer les données avec SIREN :
 
 ```bash
 # 1. Télécharger les données enrichies
-python3 1_download_decoupage_administratif_data.py
+python3 1_prepare_decoupage_administratif_data.py
 
 # 2. Recharger dans la base (après étapes 2→4 si les géométries changent)
 python3 5_load_into_spatialite.py
