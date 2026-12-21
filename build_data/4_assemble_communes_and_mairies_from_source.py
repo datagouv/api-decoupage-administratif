@@ -141,6 +141,7 @@ def fix_arrondissements_columns():
         ]
     ]
     write_geojson_gz(gdf_arm, os.path.join(DATA_DIR, "arrondissements.geojson.gz"))
+    return True
 
 
 def merge_communes():
@@ -326,6 +327,7 @@ def merge_communes():
     gdf.loc[gdf["zone"].isna(), "zone"] = "com"
     gdf.population = gdf.population.astype("string").replace("<NA>", "")
     write_geojson_gz(gdf, os.path.join(DATA_DIR, "communes.geojson.gz"))
+    return True
 
 
 def read_communes_mortes(gpkg):
@@ -393,6 +395,7 @@ def process_mairies():
     if len(all_mairies) != expected:
         raise ValueError(f"{len(all_mairies)} mairies instead of {expected}")
     write_geojson_gz(all_mairies, os.path.join(DATA_DIR, "mairies.geojson.gz"))
+    return True
     # print(all_mairies)
 
 
