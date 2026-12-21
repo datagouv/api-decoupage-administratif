@@ -54,7 +54,21 @@ REGIONS_URL = (
 )
 
 ADMIN_EXPRESS_URL = "https://data.geopf.fr/telechargement/download/ADMIN-EXPRESS/ADMIN-EXPRESS_4-0__GPKG_WGS84G_FRA_2026-01-19/ADMIN-EXPRESS_4-0__GPKG_WGS84G_FRA_2026-01-19.7z"
-OSM_COMMUNES_COM_COMMUNES_NOT_IN_ADMIN_EXPRESS_URL = "https://contours-administratifs.s3.rbx.io.cloud.ovh.net/2026/shp/osm-communes-com-without-admin-express.zip"
+
+# Communes des collectivités d'outre-mer absentes d'ADMIN EXPRESS (étape 2,
+# communes-com-without-admin-express.geojson). Seules la Polynésie française
+# et la Nouvelle-Calédonie ont une source sous licence ouverte : les contours
+# des TAAF, de Wallis-et-Futuna et de Clipperton venaient d'OpenStreetMap
+# (ODbL) et ne sont plus repris (géométrie nulle).
+# Polynésie française : « Limite administrative des communes et communes
+# associées » du jeu « Géographie administrative de la Polynésie française »
+# (https://www.data.gouv.fr/fr/datasets/geographie-administrative-de-la-polynesie-francaise/).
+POLYNESIE_COMMUNES_URL = "https://static.data.gouv.fr/resources/geographie-administrative-de-la-polynesie-francaise/20220228-205331/loc-commune-associee.zip"
+# Nouvelle-Calédonie : couche « limites_terrestres » de la DTSI
+# (https://georep-dtsi-sgt.opendata.arcgis.com/datasets/dtsi-sgt::limites-administratives-terrestres-1/about?layer=0),
+# en ESRI JSON dans sa projection d'origine (EPSG:3163) : la sortie GeoJSON
+# du serveur (f=geojson, outSR=4326) donne 15 contours invalides.
+NOUVELLE_CALEDONIE_COMMUNES_URL = "https://services1.arcgis.com/TZcrgU6CIbqWt9Qv/arcgis/rest/services/limites_terrestres/FeatureServer/0/query?where=1%3D1&outFields=*&returnGeometry=true&f=json"
 
 # Sources, par nom : (URL, fichier dans raw/, ancien emplacement éventuel).
 # Le fichier dans raw/ est l'original tel que téléchargé. L'ancien
@@ -97,9 +111,14 @@ SOURCES = {
         ADMIN_EXPRESS_URL.split("/")[-1],
         "sources/" + ADMIN_EXPRESS_URL.split("/")[-1],
     ),
-    "osm_communes_com": (
-        OSM_COMMUNES_COM_COMMUNES_NOT_IN_ADMIN_EXPRESS_URL,
-        OSM_COMMUNES_COM_COMMUNES_NOT_IN_ADMIN_EXPRESS_URL.split("/")[-1],
-        "sources/" + OSM_COMMUNES_COM_COMMUNES_NOT_IN_ADMIN_EXPRESS_URL.split("/")[-1],
+    "polynesie_communes": (
+        POLYNESIE_COMMUNES_URL,
+        "polynesie_loc_commune_associee.zip",
+        None,
+    ),
+    "nouvelle_caledonie_communes": (
+        NOUVELLE_CALEDONIE_COMMUNES_URL,
+        "nouvelle_caledonie_limites_terrestres.json",
+        None,
     ),
 }

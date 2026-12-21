@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """
-Script to assemble AdminExpress sources with the OSM communes of the COM (missing from AdminExpress) and to build the mairies layer
+Script to assemble AdminExpress sources with the communes of the COM missing from
+AdminExpress (sources/communes-com-without-admin-express.geojson, step 2) and to
+build the mairies layer
 """
 
 import gzip
@@ -17,7 +19,8 @@ DATA_DIR = "data"
 SOURCE_DIR = "sources"
 GPKG_NAME = "admin_express.gpkg"
 
-COMMUNES_NOT_IN_ADMIN_EXPRESS = "osm-communes-com-without-admin-express.shp"
+# Built by step 2; null geometry for the TAAF, Wallis-et-Futuna and Clipperton.
+COMMUNES_NOT_IN_ADMIN_EXPRESS = "communes-com-without-admin-express.geojson"
 
 INFOS_FOR_REGIONS_DEPTS_COM = "assets/collectivites-outremer.csv"
 
@@ -318,14 +321,15 @@ def process_mairies():
             for sql in CHEF_LIEUX.values()
         ]
     )
-    query_osm = """SELECT nom, 'centre' AS type, code_insee
-    FROM "osm-communes-com-without-admin-express"
-    """
-
-    gdf_osm = gpd.read_file(
-        f"{SOURCE_DIR}/{COMMUNES_NOT_IN_ADMIN_EXPRESS}", sql=query_osm, engine="pyogrio"
+    # Communes of the COM: a point inside their polygon; null point for those
+    # without geometry (TAAF, Wallis-et-Futuna, Clipperton).
+    gdf_com = gpd.read_file(
+        f"{SOURCE_DIR}/{COMMUNES_NOT_IN_ADMIN_EXPRESS}",
+        columns=["nom", "code_insee"],
+        engine="pyogrio",
     )
-    gdf_osm.geometry = gdf_osm.geometry.representative_point()
+    gdf_com.insert(1, "type", "centre")
+    gdf_com.geometry = gdf_com.geometry.representative_point()
 
     gdf_mortes_pour_la_france = read_communes_mortes(gpkg)
 
@@ -347,11 +351,11 @@ def process_mairies():
             }
         )
     all_mairies = (
-        pd.concat([concatenated, gdf_osm, gdf_mortes_pour_la_france])
+        pd.concat([concatenated, gdf_com, gdf_mortes_pour_la_france])
         .rename(columns={"code_insee": "commune"})
         .sort_values(by=["commune"])
     )
-    expected = len(concatenated) + len(gdf_osm) + len(COMMUNES_MORTES)
+    expected = len(concatenated) + len(gdf_com) + len(COMMUNES_MORTES)
     if len(all_mairies) != expected:
         raise ValueError(f"{len(all_mairies)} mairies instead of {expected}")
     mairies_output_path = os.path.join(DATA_DIR, "mairies.geojson")
