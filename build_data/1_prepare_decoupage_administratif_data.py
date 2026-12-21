@@ -12,6 +12,11 @@ Sources :
 - AOM (Autorités Organisatrices de Mobilité, fichier ODS annuel data.gouv.fr)
 - Mairies GeoJSON (contours administratifs)
 
+Les fichiers Excel et ODS sont lus avec calamine (python-calamine, en Rust) :
+openpyxl et odfpy mettaient une vingtaine de minutes à lire l'export des
+membres BANATIC (une feuille de 1,5 Go de XML) et le fichier des AOM.
+calamine retire les espaces au début et à la fin des textes.
+
 Produit dans data/ :
 - communes.csv, arrondissements.csv, communes-associees-ou-deleguees.csv
 - departements.csv, regions.csv
@@ -58,7 +63,7 @@ def read_banatic_siren(source, year: str) -> pd.DataFrame:
                 "BANATIC_SIREN_URL and BANATIC_SIREN_YEAR in download_urls.py."
             )
         with archive.open(member) as handle:
-            banatic_df = pd.read_excel(handle, dtype=str, engine="openpyxl")
+            banatic_df = pd.read_excel(handle, dtype=str, engine="calamine")
 
     print(f"✓ {member}: {len(banatic_df)} rows")
     print(f"  Columns: {', '.join(banatic_df.columns)}")
@@ -96,7 +101,7 @@ def read_epci_communes(source, year: str) -> pd.DataFrame:
     """Siren (commune) -> siren_interco, nom_interco from the DGCL
     epcicom<year>.xlsx file (sheet Epcicom<year>, one row per commune)."""
     sheet = f"Epcicom{year}"
-    with pd.ExcelFile(source, engine="openpyxl") as workbook:
+    with pd.ExcelFile(source, engine="calamine") as workbook:
         sheets = [str(name) for name in workbook.sheet_names]
         if sheet not in sheets:
             raise RuntimeError(
@@ -548,7 +553,7 @@ def read_epci_list(source, year: str) -> pd.DataFrame:
     """EPCI à fiscalité propre of the DGCL epcisanscom<year>.xlsx file
     (sheet Epcisanscom<year>), with the intercos.csv column names."""
     sheet = f"Epcisanscom{year}"
-    with pd.ExcelFile(source, engine="openpyxl") as workbook:
+    with pd.ExcelFile(source, engine="calamine") as workbook:
         sheets = [str(name) for name in workbook.sheet_names]
         if sheet not in sheets:
             raise RuntimeError(
@@ -651,9 +656,11 @@ def download_interco_members():
         print(f"❌ Error getting file: {e}")
         return None
 
-    print("\n🔧 Parsing Excel file (this may take a few moments)...")
+    # About 80 s and 3.5 GB of memory with calamine: one sheet of 147,000 rows
+    # and 182 columns, 1.5 GB of XML (openpyxl took about 15 minutes).
+    print("\n🔧 Parsing Excel file...")
     try:
-        df = pd.read_excel(source, dtype=str)
+        df = pd.read_excel(source, dtype=str, engine="calamine")
         print(f"✓ Loaded {len(df)} membership records")
 
         # Rename columns to lowercase and clean
@@ -1090,17 +1097,15 @@ def prepare_aom_tables(
         raise FileNotFoundError(f"Fichier source introuvable : {source_path}")
 
     print(f"\n📄 Lecture du fichier ODS : {source_path}")
-    workbook = pd.ExcelFile(source_path, engine="odf")
+    workbook = pd.ExcelFile(source_path, engine="calamine")
     sheet_names = [str(name) for name in workbook.sheet_names]
     aom_sheet = find_aom_sheet(sheet_names)
     composition_sheet = find_composition_sheet(sheet_names)
     print(f"  Onglet AOM : {aom_sheet}")
     print(f"  Onglet composition : {composition_sheet}")
 
-    raw_aom = pd.read_excel(source_path, sheet_name=aom_sheet, engine="odf", dtype=str)
-    raw_composition = pd.read_excel(
-        source_path, sheet_name=composition_sheet, engine="odf", dtype=str
-    )
+    raw_aom = pd.read_excel(workbook, sheet_name=aom_sheet, dtype=str)
+    raw_composition = pd.read_excel(workbook, sheet_name=composition_sheet, dtype=str)
 
     aom_siren_col = find_aom_siren_column(list(raw_aom.columns))
     aom_nom_col = find_aom_nom_column(list(raw_aom.columns))

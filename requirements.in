@@ -9,8 +9,8 @@ pandas>=2.0.0
 requests>=2.31.0
 geopandas>=0.14.0
 fiona>=1.9.0
-openpyxl>=3.1.0
-odfpy>=1.4.1
+# Excel (BANATIC, DGCL) et ODS (AOM) : read_excel(engine="calamine")
+python-calamine>=0.11.0
 py7zr
 
 # Diagnostic (SQLALCHEMY_MONITOR_GLOBAL), absent de l'image de l'API

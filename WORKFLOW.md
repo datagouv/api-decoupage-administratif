@@ -510,8 +510,8 @@ ses réponses en gzip (niveau 1, environ 2,5 fois plus petites).
    `sources/admin_express.gpkg` et des `data/*_5m.geojson.gz`. Les scripts se
    lancent depuis la racine du dépôt (`sources/` et `data/` y sont attendus).
 3. **AOM vide** : vérifier `data/aom.csv` et `AOM_SOURCE_URL` (millésime annuel).
-4. **Import errors** : `pip install -r requirements.txt` (inclut `odfpy` pour
-   l’AOM).
+4. **Import errors** : `pip install -r requirements.txt` (inclut
+   `python-calamine`, qui lit les fichiers Excel et ODS de l’étape 1).
 5. **`SpatiaLite introuvable`** : installer `libsqlite3-mod-spatialite` ou
    définir `SPATIALITE_EXTENSION`.
 6. **Étape 7 tuée (OOM)** : la construction demande beaucoup de mémoire ; la
