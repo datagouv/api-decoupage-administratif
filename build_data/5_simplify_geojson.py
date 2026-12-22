@@ -35,6 +35,19 @@ DEFAULT_LEVELS = ["5m"]
 GZIP_LEVEL = 6
 
 
+def simplify_coverage(geometries, tolerance):
+    """GeoSeries.simplify_coverage of the geometries that aren't null: it
+    fails on a null geometry (communes of the TAAF, Wallis-et-Futuna and
+    Clipperton, without contour, see 2_extract_geometry_archives.py), which
+    stays null."""
+    # By position: the index of the communes and arrondissements concatenated
+    # in simplify_communes_arm_geojson has repeated labels.
+    values = geometries.values.copy()
+    present = geometries.notna().to_numpy()
+    values[present] = geometries[present].simplify_coverage(tolerance).values
+    return gpd.GeoSeries(values, index=geometries.index, crs=geometries.crs)
+
+
 def read_geojson(input_filename):
     """Read a GeoJSON file of DATA_DIR once, for all the levels simplified from
     it. None when the file is missing."""
@@ -77,7 +90,7 @@ def simplify_geojson(input_filename, tolerance, tolerance_label, gdf_input):
             f"  🔄 Simplifying with tolerance {tolerance_label} ({tolerance}°)...",
             end=" ",
         )
-        gdf["geometry"] = gdf["geometry"].simplify_coverage(tolerance)
+        gdf["geometry"] = simplify_coverage(gdf["geometry"], tolerance)
 
         # Save simplified GeoJSON
         uncompress_name = output_path.replace(".gz", "")
@@ -185,8 +198,8 @@ def simplify_communes_arm_geojson(
             [gdf_communes_no_75056_69123_13055_mix, gdf_arm_for_mix]
         )
         # Simplify
-        gdf_communes_arm["geometry"] = gdf_communes_arm["geometry"].simplify_coverage(
-            tolerance
+        gdf_communes_arm["geometry"] = simplify_coverage(
+            gdf_communes_arm["geometry"], tolerance
         )
         gdf_arm_simplified = gdf_communes_arm[gdf_communes_arm["category"] == "arm"]
         only_75056_69123_13055_simplified = gdf_arm_simplified.dissolve(

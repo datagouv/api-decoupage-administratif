@@ -35,13 +35,13 @@ python3 build_data/0_download_raw.py
 # 3. Préparer les données administratives (COG, Banatic, AOM, intercos…) depuis raw/
 python3 build_data/1_prepare_decoupage_administratif_data.py
 
-# 4. Extraire les géométries IGN et OSM pour les COM (collectivités d'Outre Mer)
+# 4. Extraire les géométries IGN et assembler celles des COM (collectivités d'Outre Mer) absentes d'ADMIN EXPRESS
 python3 build_data/2_extract_geometry_archives.py
 
 # 5. Convertir depuis les GPKG en GeoJSON depuis Admin Express (commune, arrondissement_municipal, commune_associee_ou_deleguee, collectivite_territoriale")
 python3 build_data/3_convert_admin_express_into_geojson.py
 
-# 6. Assemble communes from sources AdminExpress and OSM, generate data for mairies
+# 6. Assemble communes from sources AdminExpress and the COM, generate data for mairies
 python3 build_data/4_assemble_communes_and_mairies_from_source.py
 
 # 7. Simplifier les GeoJSON des communes, des arrondissements municpaux et des communes déléguées et associées, à 5m (--all-levels : aussi 10m, 100m, 1000m)
@@ -146,7 +146,7 @@ apigeo2/
 │   ├── *_5m.geojson              # Géométries simplifiées (utilisées en base)
 │   └── apigeo.db                 # Base SQLite
 ├── raw/                          # Fichiers originaux des sources (0_download_raw.py, manifest.json)
-├── sources/                      # Géométries IGN et OSM extraites
+├── sources/                      # Géométries IGN et des COM extraites
 ├── 1_prepare_decoupage_administratif_data.py
 ├── 2_extract_geometry_archives.py
 ├── 3_convert_shape_into_geojson.py

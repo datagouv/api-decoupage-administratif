@@ -5,7 +5,8 @@
 #    les étapes build-data et api, sans les outils de compilation.
 # 1. build-data : construit data/apigeo.db en lançant dans l'ordre les scripts
 #    de build_data/ (téléchargement dans raw/ des sources COG, Banatic,
-#    La Poste, IGN, OSM... puis conversion, simplification et chargement
+#    La Poste, IGN, Polynésie française, Nouvelle-Calédonie... puis
+#    conversion, simplification et chargement
 #    SpatiaLite, sans accès réseau).
 # 2. api : l'image de l'API, sans base. docker-compose.yml la construit seule
 #    (target: api) et monte une base data/apigeo.db construite en local :
@@ -17,8 +18,8 @@
 # Ressources de la machine qui construit : l'étape 1 demande beaucoup de
 # mémoire (7_load_into_spatialite.py a été tué par manque de mémoire sur une
 # VM de 11 Go) et d'espace disque (~25 Go : sources, GeoJSON intermédiaires,
-# base). Elle a besoin d'accès réseau pour 0_download_raw.py (sources,
-# API OpenStreetMap) ; les scripts suivants lisent raw/ (BUILD_OFFLINE=1).
+# base). Elle a besoin d'accès réseau pour 0_download_raw.py (sources) ;
+# les scripts suivants lisent raw/ (BUILD_OFFLINE=1).
 #
 # Les téléchargements sont dans le cache de couches de Docker : pour
 # reconstruire la base avec des données à jour, changer DATA_VERSION

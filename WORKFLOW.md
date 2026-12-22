@@ -9,7 +9,7 @@ courant, et importent des modules de `app/`.
 ```bash
 python3 build_data/0_download_raw.py                            # ⓪ Fichiers originaux des sources → raw/ (seul accès réseau)
 python3 build_data/1_prepare_decoupage_administratif_data.py   # ① Données tabulaires (COG, Banatic, La Poste, AOM…)
-python3 build_data/2_extract_geometry_archives.py                 # ② ADMIN EXPRESS (IGN) + communes OSM → sources/
+python3 build_data/2_extract_geometry_archives.py                 # ② ADMIN EXPRESS (IGN) + communes des COM → sources/
 python3 build_data/3_convert_admin_express_into_geojson.py      # ③ GPKG → GeoJSON
 python3 build_data/4_assemble_communes_and_mairies_from_source.py  # ④ Communes complètes, mairies, arrondissements
 python3 build_data/5_simplify_geojson.py                        # ⑤ Simplification 5m (--all-levels : + 10m / 100m / 1000m)
@@ -27,9 +27,9 @@ Ou tout en une fois avec Docker (voir [🐳 Docker](#-docker)).
 Télécharge dans `raw/` le fichier original de chaque source, tel que publié :
 COG (communes, mouvements, départements, régions), Banatic (SIREN, export des
 groupements et de leurs membres), DGCL (liste et composition des EPCI à
-fiscalité propre), La Poste, AOM, ADMIN EXPRESS, communes OSM des COM et nœuds
-OpenStreetMap des communes « mortes pour la France ». Les URL et
-les noms des fichiers sont dans `build_data/download_urls.py` (`SOURCES`).
+fiscalité propre), La Poste, AOM, ADMIN EXPRESS, communes de Polynésie
+française et de Nouvelle-Calédonie. Les
+URL et les noms des fichiers sont dans `build_data/download_urls.py` (`SOURCES`).
 
 Les étapes 1 à 7 ne lisent les sources que dans `raw/`
 (`build_data/raw_sources.py`). Avec un `raw/` complet, le build se refait sans
@@ -55,8 +55,8 @@ BUILD_OFFLINE=1 python3 build_data/1_prepare_decoupage_administratif_data.py
 ```
 
 > Les versions précédentes gardaient certains originaux ailleurs
-> (`sources/ADMIN-EXPRESS_*.7z`, `sources/osm-communes-com-without-admin-express.zip`,
-> `data/base-rt-aom.ods`, `data/intercos_membres.xlsx`). Quand l’un d’eux est
+> (`sources/ADMIN-EXPRESS_*.7z`, `data/base-rt-aom.ods`,
+> `data/intercos_membres.xlsx`). Quand l’un d’eux est
 > encore là, le script affiche la commande `mv` pour le placer dans `raw/` au
 > lieu de le retélécharger.
 
@@ -97,8 +97,19 @@ Extrait dans `sources/` (à la racine du dépôt) les archives de `raw/` :
 - ADMIN EXPRESS de l’IGN (GeoPackage WGS84, archive 7z d’environ 600 Mo,
   décompressée en `sources/admin_express.gpkg`, ~1,1 Go) — constante
   `ADMIN_EXPRESS_URL` ;
-- les communes de collectivités d’outre-mer absentes d’ADMIN EXPRESS, issues
-  d’OpenStreetMap.
+- les communes de collectivités d’outre-mer absentes d’ADMIN EXPRESS (les 90
+  d’`assets/collectivites-outremer.csv` hors 975, 977 et 978), assemblées dans
+  `sources/communes-com-without-admin-express.geojson` :
+  - Polynésie française (987) : communes associées de « Géographie
+    administrative de la Polynésie française » (data.gouv.fr), réunies par
+    commune ;
+  - Nouvelle-Calédonie (988) : couche « limites_terrestres » de la DTSI
+    (ArcGIS, ESRI JSON en EPSG:3163 reprojeté en EPSG:4326) ;
+  - TAAF (984), Wallis-et-Futuna (986) et Clipperton (989) : géométrie nulle.
+    Leurs contours venaient d’OpenStreetMap (ODbL) et ne sont plus repris.
+
+  L’étape s’arrête si une commune attendue manque ou si un contour est
+  invalide.
 
 Les fichiers déjà extraits ne sont pas extraits de nouveau.
 
@@ -116,12 +127,17 @@ Convertit des couches du GeoPackage en GeoJSON compressés dans `data/` :
 
 ### Étape 4 : `4_assemble_communes_and_mairies_from_source.py`
 
-- `communes.geojson.gz` : communes ADMIN EXPRESS complétées par les sources OSM
-  (collectivités d’outre-mer, communes « mortes pour la France ») ;
-- mairies : points mairie, dont ceux des communes « mortes pour la France »
-  lus dans les réponses de l’API OpenStreetMap gardées dans
-  `raw/osm_node_<id>.xml` (étape 0) ;
+- `communes.geojson.gz` : communes ADMIN EXPRESS complétées par les communes
+  des collectivités d’outre-mer de l’étape 2 (sans contour pour les TAAF,
+  Wallis-et-Futuna et Clipperton) ;
+- mairies : chefs-lieux ADMIN EXPRESS ; pour les communes des COM (point nul
+  quand elles n’ont pas de contour) et les 6
+  communes « mortes pour la France » (sans chef-lieu), un point intérieur de
+  leur contour (`representative_point`, type `centre`) ;
 - `arrondissements.geojson.gz` : arrondissements avec les colonnes harmonisées.
+
+Les trois fichiers sont écrits directement en gzip (module `gzip` de Python,
+entité par entité), sans fichier GeoJSON non compressé sur le disque.
 
 ---
 
@@ -224,7 +240,7 @@ uvicorn app.main:app --reload
 ```
 
 - `requirements.txt` : construction de la base (pandas, geopandas, fiona,
-  py7zr, lxml…), l’API et `fastapi-sqlalchemy-monitor` (option de diagnostic
+  py7zr…), l’API et `fastapi-sqlalchemy-monitor` (option de diagnostic
   `SQLALCHEMY_MONITOR_GLOBAL`).
 - `requirements-api.txt` : l’API seule (image Docker de l’API).
 - `requirements-dev.txt` : tests et outils (pytest, pre-commit…), non verrouillé.
@@ -304,7 +320,7 @@ docker build --build-arg DATA_VERSION=2026-12-09 -t api-decoupage-administratif 
 
 **Ressources de la machine qui construit :** beaucoup de mémoire (étape 7),
 environ 25 Go de disque (sources, GeoJSON intermédiaires, base), accès réseau
-pour `0_download_raw.py` (sources de données et API OpenStreetMap) ; les étapes
+pour `0_download_raw.py` (sources de données) ; les étapes
 1 à 7 tournent avec `BUILD_OFFLINE=1`.
 
 `.dockerignore` exclut `raw/`, `data/` et `sources/` : la construction les
@@ -497,8 +513,8 @@ ses réponses en gzip (niveau 1, environ 2,5 fois plus petites).
    `sources/admin_express.gpkg` et des `data/*_5m.geojson.gz`. Les scripts se
    lancent depuis la racine du dépôt (`sources/` et `data/` y sont attendus).
 3. **AOM vide** : vérifier `data/aom.csv` et `AOM_SOURCE_URL` (millésime annuel).
-4. **Import errors** : `pip install -r requirements.txt` (inclut `odfpy` pour
-   l’AOM).
+4. **Import errors** : `pip install -r requirements.txt` (inclut
+   `python-calamine`, qui lit les fichiers Excel et ODS de l’étape 1).
 5. **`SpatiaLite introuvable`** : installer `libsqlite3-mod-spatialite` ou
    définir `SPATIALITE_EXTENSION`.
 6. **Étape 7 tuée (OOM)** : la construction demande beaucoup de mémoire ; la

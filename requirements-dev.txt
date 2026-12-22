@@ -4,4 +4,7 @@ genson
 jsonschema
 deepdiff
 pytest
+# Writes the .xlsx files of the step 1 tests (DataFrame.to_excel); the
+# build reads them with python-calamine (requirements.txt).
+openpyxl
 requests
