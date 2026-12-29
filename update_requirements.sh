@@ -5,8 +5,8 @@
 # Chaque paquet, dépendances indirectes comprises, à une version exacte avec
 # ses hashes ; pip les installe avec --require-hashes (Dockerfile).
 #
-# requirements-api.txt est contraint par requirements.txt : les deux images ont
-# les mêmes versions des paquets communs (shapely, sqlalchemy...).
+# requirements-api.txt est contraint par requirements.txt : la construction de
+# la base et l'API ont les mêmes versions des paquets communs (shapely, sqlalchemy...).
 #
 # Usage :
 #   sh update_requirements.sh            # garde les versions actuelles si possible

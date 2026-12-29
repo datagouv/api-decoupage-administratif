@@ -390,10 +390,10 @@ builds are guaranteed identical, and it's hard to know what runs in production.
   (`uv pip compile --universal --generate-hashes`) generates
   `requirements-api.txt` (25 packages) and `requirements.txt` (58): every
   package, indirect ones included, at an exact version with its hashes. The
-  API lock is constrained by the build lock, so both images get the same
-  versions of shared packages.
-- **Dockerfile:** `pip install --require-hashes`; the build stage installs
-  `requirements.txt` alone (it includes the API).
+  API lock is constrained by the build lock, so the database build and the API
+  image get the same versions of shared packages.
+- **Dockerfile:** `pip install --require-hashes` of `requirements-api.txt`. The
+  database is built outside Docker, with `requirements.txt`.
 - **Checked:** both locks install in `python:3.13-slim-trixie`; with every
   hash of one package altered, pip refuses it ("THESE PACKAGES DO NOT MATCH
   THE HASHES"). Test suite through compose on the new image: 713 passed.
@@ -458,9 +458,10 @@ then osv-scanner on the API's Docker image.
   diagnostic tool; install `requirements.txt` to use that option.
 - **Diverging Dockerfiles (fixed):** `docker-compose.yml` used
   `dockerfile.local`, older (Python 3.11 on Bookworm, no SpatiaLite, so
-  `lat`/`lon` searches couldn't work). Compose now builds the `api` stage of
-  the main `Dockerfile` (`target: api`), the same image as production minus
-  the database, which compose mounts from `data/apigeo.db`. Checked: image
+  `lat`/`lon` searches couldn't work). Compose now builds the
+  main `Dockerfile`, database included. `docker-compose.dev.yml` builds its
+  `api` stage only (`target: api`), the same image minus the database, which
+  it mounts from `data/apigeo.db`. Checked: image
   built, `/health`, `lat`/`lon`, `nom=` rules and 4 workers OK.
   `dockerfile.local` has been deleted.
 - **What that meant:** the image tested was probably not the one deployed.
@@ -475,14 +476,17 @@ then osv-scanner on the API's Docker image.
   Kubernetes), and runs as `USER 10001:10001`. Code and packages stay owned by
   root, so the API can't modify them; it reads the database (mode 644) and
   only writes to `/tmp` (`PROFILING`). The full image (`FROM api`) inherits
-  the user. The `build-data` and `sqlite-mmap` build stages still run as root:
-  they never run exposed.
-- **Unchecked download (fixed):** the database was downloaded
-  during the build with `curl` and no checksum check, from a URL that no longer
-  works. The `Dockerfile` now builds it in a first stage by running the
-  `build_data/` scripts in order, and copies only `data/apigeo.db` into the API
-  image. The scripts themselves still download their sources without checksum
-  checks, but only in the build stage.
+  the user. The `sqlite-mmap` build stage still runs as root: it never runs
+  exposed.
+- **Unchecked download (optional check):** the database is built outside
+  Docker, and the full image downloads it over HTTPS from `DB_URL`. Its
+  checksum is only verified when `DB_SHA256` is given
+  (`docker build --build-arg DB_SHA256=…`): without it, whoever can replace the
+  file at that address chooses the data in the image. A checksum read from
+  the same place as the database (`WORKFLOW.md`) only catches damaged or
+  incomplete files; to catch a replaced file, it must come from somewhere
+  else. The `build_data/` scripts still download their sources without
+  checksum checks.
 - **Leftover tool (fixed):** `curl` is no longer installed in the
   API image.
 - **Floating base image (fixed):** `python:3.13-slim-trixie` was a
@@ -540,7 +544,8 @@ then osv-scanner on the API's Docker image.
 ## Already good
 
 - **Read-only database:** SQLite runs with `PRAGMA query_only = ON`, and
-  `docker-compose.yml` mounts the database read-only.
+  the database can't be modified in compose: the container's filesystem is
+  read-only, and `docker-compose.dev.yml` mounts the local file read-only.
 - **Extension loading:** turned back off right after SpatiaLite is loaded.
 - **Bound parameters:** user values go into SQL as parameters, not pasted into
   the text.

@@ -40,7 +40,7 @@ method.
   and when deploying code that changes answers (e.g. the `LIKE` wildcard fix
   of SECURITY.md point 6: otherwise `codePostal=%` keeps its cached answer
   for up to `NGINX_CACHE_VALID`)
-  (`DATA_VERSION=2026-12-09 docker compose up -d`). Old entries are no longer
+  (`DATA_VERSION=2026-12-09 docker compose up -d --build`). Old entries are no longer
   served and are evicted over time. Or empty the volume:
   `docker compose down && docker volume rm <project>_nginx_cache`.
 - **Lifetime:** `NGINX_CACHE_VALID` (30 days); an entry not requested during

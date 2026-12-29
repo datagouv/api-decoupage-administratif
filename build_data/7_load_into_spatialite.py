@@ -2135,7 +2135,9 @@ def main():
     print("\nYou can now start the API with:")
     print("  uvicorn app.main:app --reload")
     print("  or")
-    print("  docker-compose up api")
+    print(
+        "  docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build"
+    )
 
 
 def migrate_bbox_only():

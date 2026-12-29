@@ -62,7 +62,14 @@ L'API est accessible sur **http://localhost:8000**
 ## 📦 Avec Docker
 
 ```bash
-# Préparer les données (une fois, en local)
+# Lancer l'API : la base est téléchargée pendant la construction de l'image
+docker compose up -d --build
+```
+
+Avec une base construite en local :
+
+```bash
+# Préparer les données (une fois)
 python3 build_data/0_download_raw.py
 python3 build_data/1_prepare_decoupage_administratif_data.py
 python3 build_data/2_extract_geometry_archives.py
@@ -73,7 +80,7 @@ python3 build_data/6_assemble_by_admin_units.py
 python3 build_data/7_load_into_spatialite.py
 
 # Lancer l'API
-docker-compose up
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
 ```
 
 ## 📖 Documentation
@@ -154,7 +161,8 @@ apigeo2/
 ├── 5_load_into_spatialite.py
 ├── competences_mapping.json      # Libellés compétences interco
 ├── reset_database.py
-├── docker-compose.yml
+├── docker-compose.yml            # API (base incluse dans l'image) + nginx
+├── docker-compose.dev.yml        # Base locale data/apigeo.db
 └── requirements.txt
 ```
 

@@ -18,7 +18,7 @@ python3 build_data/7_load_into_spatialite.py                    # ⑦ Chargement
 uvicorn app.main:app --reload                                   # ⑧ API (développement)
 ```
 
-Ou tout en une fois avec Docker (voir [🐳 Docker](#-docker)).
+Pour lancer l’API avec une base déjà construite, voir [🐳 Docker](#-docker).
 
 ---
 
@@ -44,7 +44,7 @@ avec la base qu’il a produite** permet de la reconstruire plus tard.
 - `RAW_DIR` change le dossier (`raw/` par défaut) ;
 - sans `BUILD_OFFLINE`, une étape qui ne trouve pas un fichier dans `raw/` le
   télécharge ; avec `BUILD_OFFLINE=1`, elle s’arrête en donnant le fichier et
-  son URL (c’est le cas dans le Dockerfile).
+  son URL.
 
 Restaurer un `raw/` archivé puis reconstruire sans réseau :
 
@@ -269,11 +269,13 @@ verrouillés, puis osv-scanner sur l’image Docker de l’API (paquets Debian e
 Python). Il échoue (code 1) pour toute vulnérabilité d’un paquet Python, et
 pour une vulnérabilité Debian dont le correctif est publié pour trixie : il
 suffit alors de reconstruire l’image (`docker build --pull --no-cache`, ou
-`docker compose build --pull --no-cache api`). Les vulnérabilités Debian sans
+`docker compose -f docker-compose.yml -f docker-compose.dev.yml build --pull --no-cache api`). Les vulnérabilités Debian sans
 correctif publié sont seulement comptées. Rapports dans `security-reports/`.
 
 ```bash
-docker compose build api && sh security_scan.sh
+# Image de l'API sans base : mêmes paquets que l'image complète
+docker compose -f docker-compose.yml -f docker-compose.dev.yml build api
+sh security_scan.sh
 IMAGE= sh security_scan.sh            # sans l’image
 ```
 
@@ -297,48 +299,80 @@ GitHub ; les rapports sont dans l’artefact `security-reports`.
 
 ## 🐳 Docker
 
-Le `Dockerfile` a quatre étapes :
+Le `Dockerfile` a trois étapes :
 
 0. **`sqlite-mmap`** : recompile le paquet Debian `libsqlite3-0` avec
    `SQLITE_MAX_MMAP_SIZE` à 1 Tio (`build_sqlite_mmap.sh`, ~6 min la première
-   fois, puis en cache). Les étapes suivantes installent ce paquet (bloqué
+   fois, puis en cache). L’étape suivante installe ce paquet (bloqué
    par `apt-mark hold`) avant SpatiaLite ;
-1. **`build-data`** : lance les 7 scripts de `build_data/` dans l’ordre (une
-   couche Docker par script) et produit `data/apigeo.db` ;
-2. **`api`** : l’image de l’API, sans base ;
-3. **image finale** (sans `--target`) : l’étape `api` avec `data/apigeo.db`
-   copiée depuis l’étape 1. Sources et fichiers intermédiaires n’y entrent pas.
+1. **`api`** : l’image de l’API, sans base ;
+2. **image finale** (sans `--target`) : l’étape `api` avec la base téléchargée
+   depuis `DB_URL`.
+
+La base n’est pas construite par Docker : lancer les scripts de `build_data/`
+(étapes 0 à 7 ci-dessus), au besoin sur une autre machine ou par un cron, puis
+publier `data/apigeo.db` à l’adresse `DB_URL`, et son sha256 à la même adresse
+suivie de `.sha256`. Sur la machine qui génère la base :
+
+```bash
+(cd data && sha256sum apigeo.db > apigeo.db.sha256)
+# puis envoyer apigeo.db et apigeo.db.sha256
+```
+
+Sur la machine qui construit l’image (la base n’a pas à y être) :
 
 ```bash
 docker build -t api-decoupage-administratif .
 docker run -p 8000:8000 api-decoupage-administratif
 
-# Nouvelles données : changer DATA_VERSION invalide le cache des
-# téléchargements (ou --no-cache)
-docker build --build-arg DATA_VERSION=2026-12-09 -t api-decoupage-administratif .
+# Autre adresse (--build-arg DB_URL sans valeur : prise dans la variable
+# d'environnement DB_URL), et vérification du fichier téléchargé avec le
+# sha256 publié (s'il est introuvable, la construction n'est pas lancée)
+export DB_URL=https://exemple.fr/apigeo.db
+DB_SHA256="$(curl -fsS "$DB_URL.sha256")" && docker build \
+  --build-arg DB_URL \
+  --build-arg DB_SHA256="${DB_SHA256%% *}" \
+  -t api-decoupage-administratif .
 ```
 
-**Ressources de la machine qui construit :** beaucoup de mémoire (étape 7),
-environ 25 Go de disque (sources, GeoJSON intermédiaires, base), accès réseau
-pour `0_download_raw.py` (sources de données) ; les étapes
-1 à 7 tournent avec `BUILD_OFFLINE=1`.
+| Argument (`--build-arg`) | Défaut | Rôle |
+|---|---|---|
+| `DB_URL` | `https://dataeng-open.s3.rbx.io.cloud.ovh.net/api-decoupage-administratif/apigeo.db` | Adresse de la base |
+| `DB_SHA256` | vide | sha256 attendu ; s’il diffère, la construction s’arrête. Vide : pas de vérification |
 
-`.dockerignore` exclut `raw/`, `data/` et `sources/` : la construction les
-génère elle-même.
+Le sha256 publié à côté de la base détecte un fichier abîmé, incomplet ou
+publié sans son sha256 à jour, pas un remplacement malveillant : qui peut
+changer la base à cette adresse peut aussi changer son sha256.
+
+Une nouvelle base publiée à la même adresse est retéléchargée à la
+construction suivante ; une base inchangée reste en cache. BuildKit est
+nécessaire (par défaut depuis Docker 23). Prévoir au moins 10 Go de disque
+libre : la base (~5 Go) est dans le cache de construction et dans l’image.
+
+`.dockerignore` exclut `raw/`, `data/` et `sources/`.
 
 `docker-compose.yml` lance deux services :
-- **`api`** : l’étape `api` du `Dockerfile` (`target: api`), avec la base
-  `data/apigeo.db` construite en local montée en lecture seule (la construction
-  de la base n’est pas exécutée par `docker compose build`). Plus de port
-  publié sur l’hôte ;
+- **`api`** : l’image complète, avec la base téléchargée depuis `DB_URL`
+  pendant la construction. `DB_URL` et `DB_SHA256` sont lus dans
+  l’environnement, sinon le `Dockerfile` donne leurs valeurs par défaut. Pas de
+  port publié sur l’hôte ;
 - **`nginx`** (`nginx:1.30.8-alpine`) sur le port **8000** : cache de toutes
   les réponses, limites par IP. Configuration dans
   `nginx/templates/default.conf.template`, détails dans [NGINX.md](NGINX.md).
 
 ```bash
 docker compose up -d --build
-DATA_VERSION=2026-12-09 docker compose up -d   # nouvelle base : nouveau cache
+# Nouvelle base publiée : la télécharger, et changer de cache
+DATA_VERSION=2026-12-09 docker compose up -d --build
 nginx/warm_cache.sh                            # préchauffe les grosses réponses
+```
+
+Pour le développement, `docker-compose.dev.yml` remplace la base téléchargée
+par `data/apigeo.db`, construite en local et montée en lecture seule. Le
+fichier doit exister : sinon Docker crée un dossier vide à sa place.
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
 ```
 
 | Variable (nginx) | Défaut | Rôle |
@@ -375,7 +409,8 @@ python3 build_data/6_assemble_by_admin_units.py
 python3 build_data/7_load_into_spatialite.py
 ```
 
-Ou une nouvelle image Docker avec un nouveau `DATA_VERSION`.
+Pour l’image Docker complète : publier ensuite `data/apigeo.db` à l’adresse
+`DB_URL`, puis relancer `docker build` (voir [🐳 Docker](#-docker)).
 
 Pour l’AOM seulement (nouveau millésime RT) : mettre à jour `AOM_SOURCE_URL`,
 lancer `python3 build_data/0_download_raw.py --refresh aom`, puis le script 1
@@ -518,7 +553,7 @@ ses réponses en gzip (niveau 1, environ 2,5 fois plus petites).
 5. **`SpatiaLite introuvable`** : installer `libsqlite3-mod-spatialite` ou
    définir `SPATIALITE_EXTENSION`.
 6. **Étape 7 tuée (OOM)** : la construction demande beaucoup de mémoire ; la
-   lancer sur une machine plus grosse, ou via Docker sur une machine dédiée.
+   lancer sur une machine plus grosse.
 7. **503 « La requête a dépassé le temps maximal autorisé »** : une requête SQL
    a dépassé `SQLITE_QUERY_TIMEOUT`. Sur un montage réseau (sshfs), le cache
    disque est vidé à chaque ouverture du fichier et les premières requêtes sont
