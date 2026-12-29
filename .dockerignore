@@ -10,7 +10,7 @@ venv
 env
 
 # Données (19 Go : bases, GeoJSON, CSV) et sources téléchargées (1,8 Go) :
-# le Dockerfile les génère dans son étape build-data ; docker-compose monte
+# le Dockerfile télécharge la base (DB_URL) ; docker-compose.dev.yml monte
 # data/apigeo.db par un volume.
 data/
 sources/

@@ -15,7 +15,7 @@
 # mais ne font pas échouer le script (rien à faire avant un correctif Debian).
 #
 # Usage :
-#   sh security_scan.sh                    # image : celle de docker compose
+#   sh security_scan.sh                    # image : celle de docker-compose.dev.yml
 #   IMAGE=mon-image:tag sh security_scan.sh
 #   IMAGE= sh security_scan.sh             # sans l'image
 #
@@ -27,7 +27,7 @@ set -u
 PIP_AUDIT_VERSION="${PIP_AUDIT_VERSION:-2.10.1}"
 # osv-scanner v2.7.1, épinglé par digest.
 OSV_SCANNER_IMAGE="${OSV_SCANNER_IMAGE:-ghcr.io/google/osv-scanner@sha256:a70ffffc2bfd33482953e5d6b64c6fcdb30239717a07b0f0d3ab2859ce3e4cde}"
-IMAGE="${IMAGE-api-decoupage-administratif-remote2-api}"
+IMAGE="${IMAGE-apigeo2_api:dev}"
 DEBIAN_FIX_TAG="${DEBIAN_FIX_TAG:-deb13}"
 REPORT_DIR="${REPORT_DIR:-security-reports}"
 LOCKS="requirements.txt requirements-api.txt"
@@ -60,7 +60,7 @@ if [ -n "$IMAGE" ]; then
     echo
     echo "=== osv-scanner (image $IMAGE)"
     if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
-        echo "Image absente : la construire (docker compose build api) ou IMAGE= pour ignorer."
+        echo "Image absente : la construire (docker compose -f docker-compose.yml -f docker-compose.dev.yml build api) ou IMAGE= pour ignorer."
         failed=1
     else
         tmp="$(mktemp -d)"

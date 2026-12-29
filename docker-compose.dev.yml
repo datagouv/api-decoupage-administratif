@@ -1,0 +1,15 @@
+# Développement : l'API avec la base locale data/apigeo.db, sans télécharger
+# celle de DB_URL. S'ajoute à docker-compose.yml :
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
+services:
+  api:
+    build:
+      # Étape api du Dockerfile : l'image de l'API sans base.
+      target: api
+    # Nom distinct de l'image complète, pour que l'une ne remplace pas l'autre.
+    image: apigeo2_api:dev
+    volumes:
+      # Base SpatiaLite construite en local (build_data/7_load_into_spatialite.py)
+      - ./data/apigeo.db:/app/data/apigeo.db:ro
+      # Décommenter pour le dev hot-reload :
+      # - ./app:/app/app
